@@ -625,7 +625,9 @@ async def _channel_state(user_id: int, channel, client) -> str:
     for attempt in range(2):
         try:
             member = await client.get_chat_member(channel, user_id)
-            if member.status in (ChatMemberStatus.MEMBER, ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER):
+            # RESTRICTED + is_member = channel-la thaan irukkaanga (mute pannina user) -> joined-ae
+            if member.status in (ChatMemberStatus.MEMBER, ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER) or \
+               (member.status == ChatMemberStatus.RESTRICTED and getattr(member, "is_member", False)):
                 if REQUEST_FSUB_MODE:
                     await mark_joined(user_id, channel)  # join aanaanga nu note - apram leave panna theriyum
                 return FSUB_OK
