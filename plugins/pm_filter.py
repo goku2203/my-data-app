@@ -80,9 +80,9 @@ def _is_searchable(text: str) -> bool:
 
 @Client.on_message((filters.group | filters.private) & filters.text & ~filters.regex(r"^[/\.]"))
 async def give_filter(client, message):
-    # 🔐 FSub: Bot PM-la ellaa text-kum, Group-la movie name (search aagura text) -kum mudhalla fsub page.
-    # Join pannina udane automatic-aa antha search thirumba run aagum.
-    if message.from_user and (message.chat.type == enums.ChatType.PRIVATE or _is_searchable(message.text)):
+    # 🔐 FSub: Bot PM-la mattum FSub page. Group-la FSub page kaattaadhu - search result (index) direct-aa varum.
+    # Group-la index button click panna join pannala na bot PM-la FSub page open aagum (file / next / back).
+    if message.from_user and message.chat.type == enums.ChatType.PRIVATE:
         if await fsub_gate(client, message, resume=lambda: auto_filter(client, message)):
             return
 
