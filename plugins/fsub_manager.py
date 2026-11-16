@@ -124,8 +124,7 @@ async def _build(client, mention: str, missing_set: set):
         joined = ch not in missing_set
         rows.append((f"{sc('channel')} {num}", joined))
         if not joined:
-            icon, word = ("📨", sc("request")) if REQUEST_FSUB_MODE else ("📢", sc("join"))
-            buttons.append([InlineKeyboardButton(f"{icon} {word} {sc('channel')} {num}", url=links[ch])])
+            buttons.append([InlineKeyboardButton(f"📢 {sc('join channel')} {num}", url=links[ch])])
     return _prompt_text(mention, rows), InlineKeyboardMarkup(buttons)
 
 
@@ -325,6 +324,9 @@ async def fsub_member_update(client, update):
 
         in_status = (ChatMemberStatus.MEMBER, ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
         joined_now = bool(new and new.status in in_status)
+        # RESTRICTED (mute) but still channel member = joined-ae
+        if new and new.status == ChatMemberStatus.RESTRICTED and getattr(new, "is_member", False):
+            joined_now = True
 
         if joined_now:
             if REQUEST_FSUB_MODE:

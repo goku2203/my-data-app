@@ -12,6 +12,12 @@ async def join_request_handler(client, update: ChatJoinRequest):
 
     auth_channels = await db.get_auth_channels()
     if chat_id in auth_channels:
+        # banned user-oda request-a ignore pannum
+        try:
+            if (await db.get_ban_status(user_id)).get('is_banned'):
+                return
+        except Exception:
+            pass
         if user_id not in JOIN_REQUEST_USERS:
             JOIN_REQUEST_USERS[user_id] = set()
         JOIN_REQUEST_USERS[user_id].add(chat_id)

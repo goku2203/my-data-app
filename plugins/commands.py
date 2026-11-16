@@ -185,7 +185,7 @@ async def start(client, message):
         return
 
     # 🎯 BOT PM-LA START KUDUTHA VARA VENDIYA BUTTONS
-    if len(message.command) != 2 or (len(message.command) == 2 and message.command[1] in ["subscribe", "error", "okay", "help", "start"]):
+    if len(message.command) != 2 or (len(message.command) == 2 and message.command[1] in ["subscribe", "error", "okay", "help", "start", "fsub"]):
         
         reply_markup = InlineKeyboardMarkup(START_BUTTONS)
         

@@ -94,11 +94,14 @@ async def next_page(bot, query):
     if not _is_owner(req, query.from_user.id):
         return await query.answer(NOT_YOUR_MSG, show_alert=True)
     
-    # --- PUTHUSA ADD PANNA VENDIYA FSUB CHECK ---
+    # --- FSUB CHECK: join pannala / leave pannitaanga -> bot PM-la FSub page open aagum ---
     from utils import get_missing_channels
     missing = await get_missing_channels(query.from_user.id, bot)
     if missing:
-        return await query.answer("  You left the FSub channel! Please search again and join.", show_alert=True)
+        try:
+            return await query.answer(url=f"https://t.me/{temp.U_NAME}?start=fsub")
+        except Exception:
+            return await query.answer("Join the FSub channels in the bot PM first!", show_alert=True)
     # --------------------------------------------
 
     try:
@@ -219,11 +222,14 @@ async def advantage_spoll_choker(bot, query):
     if not _is_owner(user, query.from_user.id):
         return await query.answer(NOT_YOUR_MSG, show_alert=True)
         
-    # --- PUTHUSA ADD PANNA VENDIYA FSUB CHECK ---
+    # --- FSUB CHECK: join pannala / leave pannitaanga -> bot PM-la FSub page open aagum ---
     from utils import get_missing_channels
     missing = await get_missing_channels(query.from_user.id, bot)
     if missing:
-        return await query.answer("  You left the FSub channel! Please search again and join.", show_alert=True)
+        try:
+            return await query.answer(url=f"https://t.me/{temp.U_NAME}?start=fsub")
+        except Exception:
+            return await query.answer("Join the FSub channels in the bot PM first!", show_alert=True)
     # --------------------------------------------
     if movie_ == "close_spellcheck":
         return await query.message.delete()
