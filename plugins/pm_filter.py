@@ -338,8 +338,8 @@ async def auto_filter(client, msg, spoll=False):
                     search_msg = await message.reply_sticker(
                         sticker=random.choice(WAIT_STICKERS)
                     )
-                    # Sticker play aaga mudhalla 1.3 seconds wait pandrom
-                    await asyncio.sleep(1.3)
+                    # Sticker play aaga mudhalla 0.8 seconds wait pandrom
+                    await asyncio.sleep(0.8)
                 except Exception:
                     try:
                         search_msg = await message.reply_text("🔍 <i>Searching...</i>", parse_mode=enums.ParseMode.HTML)
