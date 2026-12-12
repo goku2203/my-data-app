@@ -18,7 +18,7 @@ from pyrogram.errors import FloodWait, UserIsBlocked, MessageNotModified, PeerId
 from database.ia_filterdb import Media, get_file_details, get_search_results
 from Script import script
 from info import HYPER_MODE, ADMINS, CUSTOM_FILE_CAPTION, IMDB_TEMPLATE, MISSING_LOG_CHANNEL, WAIT_STICKERS
-from utils import get_size, is_subscribed, get_poster, temp, get_settings, create_invite_links, clean_filename, build_pre
+from utils import get_size, get_poster, temp, get_settings, create_invite_links, clean_filename, build_pre
 from plugins.fsub_manager import fsub_gate
 
 logger = logging.getLogger(__name__)
@@ -37,9 +37,6 @@ def _is_owner(req, user_id) -> bool:
     except (TypeError, ValueError):
         return False
     return req == 0 or req == user_id
-
-LOG_COOLDOWN = 600
-RECENT_REQUESTS = {}
 
 LOG_COOLDOWN = 600
 RECENT_REQUESTS = {}
@@ -66,17 +63,6 @@ async def auto_delete_msgs(bot_msg, user_msg, delay):
         delete_msg(bot_msg),
         delete_msg(user_msg)
     )
-
-def _is_searchable(text: str) -> bool:
-    """auto_filter eppo search pannum nu athe rules - group-la saadha chat-ku fsub kaattama irukka."""
-    if not text or len(text) <= 2 or len(text) >= 100:
-        return False
-    low = JUNK_REGEX.sub('', text).strip().lower()
-    if "@" in low or "http" in low or "t.me" in low:
-        return False
-    if SPAM_REGEX.search(low):
-        return False
-    return True
 
 @Client.on_message((filters.group | filters.private) & filters.text & ~filters.regex(r"^[/\.]"))
 async def give_filter(client, message):
@@ -249,7 +235,7 @@ async def advantage_spoll_choker(bot, query):
         k = await query.message.edit(script.MOV_NT_FND)
         asyncio.create_task(auto_delete_msgs(k, query.message.reply_to_message, 10))
 
-@Client.on_callback_query(filters.regex(r"^(close_data|alertmessage|file|pages|esp|msp|hsp|tsp)"))
+@Client.on_callback_query(filters.regex(r"^(close_data|alertmessage|file|pages)"))
 async def cb_handler(client: Client, query: CallbackQuery):
     if query.data == "close_data":
         try:
@@ -261,7 +247,7 @@ async def cb_handler(client: Client, query: CallbackQuery):
 
     elif query.data.startswith("file"):
         # 1. Yaru search pannangalo avanga mattum thaan click pannanum (Ownership Check)
-        if query.message.reply_to_message:
+        if query.message.reply_to_message and query.message.reply_to_message.from_user:
             req_id = query.message.reply_to_message.from_user.id
             if req_id != query.from_user.id:
                 return await query.answer("  Not your request! Search for yourself.", show_alert=True)
@@ -308,18 +294,10 @@ async def cb_handler(client: Client, query: CallbackQuery):
     elif query.data == "pages":
         await query.answer()
 
-    elif query.data == "esp":
-        await query.answer(text=script.ENG_SPELL, show_alert="true")
-    elif query.data == "msp":
-        await query.answer(text=script.MAL_SPELL, show_alert="true")
-    elif query.data == "hsp":
-        await query.answer(text=script.HIN_SPELL, show_alert="true")
-    elif query.data == "tsp":
-        await query.answer(text=script.TAM_SPELL, show_alert="true")
 
 async def auto_filter(client, msg, spoll=False):
     # Maintenance Check for Groups & Bot PM
-    if temp.MAINT_MODE and msg.from_user.id not in ADMINS:
+    if temp.MAINT_MODE and (not msg.from_user or msg.from_user.id not in ADMINS):
         k = await msg.reply_text(script.MAINT_TXT, parse_mode=enums.ParseMode.HTML)
         asyncio.create_task(auto_delete_msgs(k, msg, 30))
         return
@@ -354,13 +332,19 @@ async def auto_filter(client, msg, spoll=False):
                 if is_spam:
                     return
                 
-                # info.py la irunthu random aaga oru sticker eduthu anuppum
-                search_msg = await message.reply_sticker(
-                    sticker=random.choice(WAIT_STICKERS)
-                )
-                
-                # Sticker play aaga mudhalla 1.3 seconds wait pandrom
-                await asyncio.sleep(1.3)
+                # info.py la irunthu random aaga oru sticker eduthu anuppum (fallback if stickers forbidden)
+                search_msg = None
+                try:
+                    search_msg = await message.reply_sticker(
+                        sticker=random.choice(WAIT_STICKERS)
+                    )
+                    # Sticker play aaga mudhalla 1.3 seconds wait pandrom
+                    await asyncio.sleep(1.3)
+                except Exception:
+                    try:
+                        search_msg = await message.reply_text("🔍 <i>Searching...</i>", parse_mode=enums.ParseMode.HTML)
+                    except Exception:
+                        search_msg = None
                 
                 # Athukappuram thaan background-la theda (search panna) start pandrom
                 files, offset, total_results = await get_search_results(search.lower(), offset=0, filter=True)
@@ -369,6 +353,8 @@ async def auto_filter(client, msg, spoll=False):
                     clean_query = search.lower()
                     current_time = time.time()
                     
+                    if len(RECENT_REQUESTS) > 500:
+                        RECENT_REQUESTS.clear()
                     if clean_query not in RECENT_REQUESTS or (current_time - RECENT_REQUESTS.get(clean_query, 0)) >= LOG_COOLDOWN:
                         RECENT_REQUESTS[clean_query] = current_time
                         user_mention = message.from_user.mention if message.from_user else 'Anonymous'
@@ -399,12 +385,20 @@ async def auto_filter(client, msg, spoll=False):
                                 print(f"Missing Log Error: {e}")
                     
                     if settings["spell_check"]:
-                        await search_msg.delete() 
+                        if search_msg:
+                            try:
+                                await search_msg.delete()
+                            except Exception:
+                                pass
                         return await advantage_spell_chok(client, msg)
                         
                     else:
                         req_btn = [[InlineKeyboardButton("📝 Request Movie", url="https://t.me/Tamilmovieslink_bot")]]
-                        await search_msg.delete() 
+                        if search_msg:
+                            try:
+                                await search_msg.delete()
+                            except Exception:
+                                pass 
                         
                         not_found_msg = await message.reply_text(
                             text=script.SPOLL_NOT_FND.format(search=search),
@@ -437,6 +431,8 @@ async def auto_filter(client, msg, spoll=False):
 
             btn = []
             if offset != "" and len(files) >= 10:
+                if len(BUTTONS) > 500:
+                    BUTTONS.pop(next(iter(BUTTONS)), None)
                 key = f"{message.chat.id}-{message.id}"
                 BUTTONS[key] = search
                 req = message.from_user.id if message.from_user else 0
@@ -478,6 +474,8 @@ async def auto_filter(client, msg, spoll=False):
                     ])
                     
             if offset != "":
+                if len(BUTTONS) > 500:
+                    BUTTONS.pop(next(iter(BUTTONS)), None)
                 key = f"{message.chat.id}-{message.id}"
                 BUTTONS[key] = search
                 req = message.from_user.id if message.from_user else 0
@@ -641,6 +639,8 @@ async def advantage_spell_chok(client, msg):
         
     movielist = list(dict.fromkeys(movielist)) 
     
+    if len(SPELL_CHECK) > 500:
+        SPELL_CHECK.pop(next(iter(SPELL_CHECK)), None)
     SPELL_CHECK[mv_id] = movielist
     
     btn = [

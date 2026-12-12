@@ -40,25 +40,7 @@ Just type the <b>Movie or Series name</b> directly in the chat or group. <i>Make
 <blockquote><b><i>❤️ I’ʟʟ Aʟᴡᴀʏs Bᴇ Hᴇʀᴇ Wʜᴇɴ Yᴏᴜ Nᴇᴇᴅ Mᴇ...</i></b></blockquote>"""
 
 
-    SOURCE_TXT = """<blockquote><b>🛠️ Source Code</b></blockquote>
 
-<i>This project is Open Source. You can find the code below.</i>
-
-<b>👨‍💻 Developer:</b> <a href="https://t.me/Goku_Stark">Goku Stark</a>
-<b>📂 Repository:</b> <a href="https://t.me/Goku_Stark">Click Here</a>"""
-
-    # ==========================================
-    # 🔵 GUIDES & TUTORIAL TEXTS
-    # ==========================================
-
-    CONNECTION_TXT = """<blockquote><b>🔗 Connection Manager</b></blockquote>
-
-<i>Connect your groups to my PM to manage filters easily and avoid spam.</i>
-
-<b>🎮 Commands:</b>
-• /connect - <code>Connect a group to PM</code>
-• /disconnect - <code>Disconnect a group</code>
-• /connections - <code>View active connections</code>"""
 
     # ==========================================
     # 🔴 ADMIN & SYSTEM LOG TEXTS
@@ -147,33 +129,6 @@ Just type the <b>Movie or Series name</b> directly in the chat or group. <i>Make
 
 🌐 <b>Still missing? Search on Google 👇</b>"""
 
-    # ==========================================
-    # 🔠 SPELLING CHECK & ALERT TEXTS
-    # ==========================================
-
-    ENG_SPELL = """<b>💡 Spelling Check (English)</b>
-    
-1️⃣ Use correct spelling.
-2️⃣ Check if the movie is released on OTT.
-3️⃣ Try: <code>Movie Name Year</code>"""
-
-    MAL_SPELL = """<b>💡 അക്ഷരത്തെറ്റ് പരിശോധന (Malayalam)</b>
-    
-1️⃣ ശരിയായ സ്പെല്ലിംഗ് ഉപയോഗിക്കുക.
-2️⃣ OTT-യിൽ റിലീസ് ചെയ്തിട്ടുണ്ടോ എന്ന് പരിശോധിക്കുക.
-3️⃣ ശ്രമിക്കുക: <code>Movie Name Year</code>"""
-
-    HIN_SPELL = """<b>💡 वर्तनी जाँच (Hindi)</b>
-    
-1️⃣ सही वर्तनी का प्रयोग करें।
-2️⃣ जांचें कि क्या फिल्म ओटीटी पर रिलीज हुई है।
-3️⃣ प्रयास करें: <code>Movie Name Year</code>"""
-
-    TAM_SPELL = """<b>💡 எழுத்துப்பிழை சரிபார்ப்பு (Tamil)</b>
-    
-1️⃣ சரியான எழுத்துப்பிழையை பயன்படுத்தவும்.
-2️⃣ படம் OTT இல் வெளியாகிவிட்டதா என சரிபார்க்கவும்.
-3️⃣ முயற்சிக்கவும்: <code>Movie Name Year</code>"""
 
     # ==========================================
     # 🔄 SYSTEM ALERTS & NOTIFICATIONS
@@ -188,9 +143,8 @@ Just type the <b>Movie or Series name</b> directly in the chat or group. <i>Make
 
 <i>This movie is not yet released or not added to my database.</i>
 
-<pre>Use /bugs to request this movie.</pre>"""
+<i>Contact Admin to request this movie.</i>"""
 
-    RESTART_TXT = """<b>✅ Bot Restarted Successfully!</b>"""
     
     RESTART_GC_TXT = """<b>🔄 System Restarted!</b>
 

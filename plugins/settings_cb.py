@@ -2,7 +2,6 @@ import logging
 from pyrogram import Client, filters, enums
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
 from utils import get_settings, save_group_settings, build_settings_markup, next_auto_delete
-from database.connections_mdb import active_connection
 from database.users_chats_db import db
 from info import ADMINS  # 👈 Inga ADMINS import add pannunga
 

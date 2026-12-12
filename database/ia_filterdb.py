@@ -13,7 +13,7 @@ from collections import defaultdict
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
-client = AsyncIOMotorClient(DATABASE_URI)
+client = AsyncIOMotorClient(DATABASE_URI, serverSelectionTimeoutMS=15000, connectTimeoutMS=15000)
 db = client[DATABASE_NAME]
 instance = Instance.from_db(db)
 

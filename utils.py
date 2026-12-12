@@ -5,12 +5,11 @@ import os
 import aiohttp
 import time
 from datetime import datetime, timedelta
-from typing import Union, List
 import base64
 import urllib.parse
 
 from pyrogram.errors import InputUserDeactivated, UserNotParticipant, FloodWait, UserIsBlocked, PeerIdInvalid, ChatAdminRequired, ChannelInvalid, ChannelPrivate, ChatIdInvalid
-from pyrogram.types import Message, InlineKeyboardButton, InlineKeyboardMarkup
+from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from pyrogram import enums
 from pyrogram.enums import ChatMemberStatus
 
@@ -22,16 +21,8 @@ from database.users_chats_db import db
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
-BTN_URL_REGEX = re.compile(
-    r"(\[([^\[]+?)\]\((buttonurl|buttonalert):(?:/{0,2})(.+?)(:same)?\))"
-)
-
 imdb = IMDb('http') 
 
-BANNED = {}
-SMART_OPEN = '“'
-SMART_CLOSE = '”'
-START_CHAR = ('\'', '"', SMART_OPEN)
 JOIN_REQUEST_USERS = {}
 
 # temp db for banned 
@@ -48,10 +39,6 @@ class temp(object):
     MAINT_MODE = False  # Itha puthusa add pannunga
 
 
-async def is_subscribed(user_id: int, client) -> bool:
-    # Ellaa FSub channel-layum (member illana join request) irukkanum
-    return not await get_missing_channels(user_id, client)
-
 # ==========================================
 # 🔐 FORCE SUB CORE (cache + safe checks)
 # ==========================================
@@ -66,7 +53,6 @@ FSUB_ALERT_GAP = 3600       # same broken channel alert 1 hour-ku oru thadava ma
 _AUTH_CACHE = {"ts": 0.0, "data": []}
 _OK_CACHE = {}              # user_id -> expiry time
 _LINK_CACHE = {}            # channel_id -> (url, request_mode, created_ts)
-_TITLE_CACHE = {}           # channel_id -> title
 _ALERT_CACHE = {}           # channel_id -> last alert ts
 _LINK_LOCK = asyncio.Lock()
 
@@ -113,18 +99,6 @@ def invalidate_fsub_cache(links: bool = True, channel=None):
             _LINK_CACHE.clear()
         else:
             _LINK_CACHE.pop(channel, None)
-
-async def get_channel_title(client, channel) -> str:
-    title = _TITLE_CACHE.get(channel)
-    if title:
-        return title
-    try:
-        chat = await client.get_chat(channel)
-        title = chat.title or "Channel"
-        _TITLE_CACHE[channel] = title
-        return title
-    except Exception:
-        return "Channel"
 
 async def _alert_broken(client, channel, reason):
     now = time.time()
@@ -267,7 +241,7 @@ async def broadcast_messages(user_id, message):
         await message.copy(chat_id=user_id)
         return True, "Success"
     except FloodWait as e:
-        await asyncio.sleep(e.x)
+        await asyncio.sleep(getattr(e, "value", getattr(e, "x", 5)))
         return await broadcast_messages(user_id, message)
     except InputUserDeactivated:
         await db.delete_user(int(user_id))
@@ -360,52 +334,6 @@ def get_size(size):
     else:
         return "%.2f %s" % (size, units[i])
 
-def get_file_id(msg: Message):
-    if msg.media:
-        for message_type in (
-            "photo",
-            "animation",
-            "audio",
-            "document",
-            "video",
-            "video_note",
-            "voice",
-            "sticker"
-        ):
-            obj = getattr(msg, message_type)
-            if obj:
-                setattr(obj, "message_type", message_type)
-                return obj
-
-def extract_user(message: Message) -> Union[int, str]:
-    """extracts the user from a message"""
-    user_id = None
-    user_first_name = None
-    if message.reply_to_message:
-        user_id = message.reply_to_message.from_user.id
-        user_first_name = message.reply_to_message.from_user.first_name
-
-    elif len(message.command) > 1:
-        if (
-            len(message.entities) > 1 and
-            message.entities[1].type == enums.MessageEntityType.TEXT_MENTION
-        ):
-            
-            required_entity = message.entities[1]
-            user_id = required_entity.user.id
-            user_first_name = required_entity.user.first_name
-        else:
-            user_id = message.command[1]
-            user_first_name = user_id
-        try:
-            user_id = int(user_id)
-        except ValueError:
-            pass
-    else:
-        user_id = message.from_user.id
-        user_first_name = message.from_user.first_name
-    return (user_id, user_first_name)
-
 def list_to_str(k):
     if not k:
         return "N/A"
@@ -417,118 +345,7 @@ def list_to_str(k):
     else:
         return ' '.join(f'{elem}, ' for elem in k)
 
-def split_quotes(text: str) -> List:
-    if not any(text.startswith(char) for char in START_CHAR):
-        return text.split(None, 1)
-    counter = 1  # ignore first char -> is some kind of quote
-    while counter < len(text):
-        if text[counter] == "\\":
-            counter += 1
-        elif text[counter] == text[0] or (text[0] == SMART_OPEN and text[counter] == SMART_CLOSE):
-            break
-        counter += 1
-    else:
-        return text.split(None, 1)
 
-    key = remove_escapes(text[1:counter].strip())
-    rest = text[counter + 1:].strip()
-    if not key:
-        key = text[0] + text[0]
-    return list(filter(None, [key, rest]))
-
-def parser(text, keyword):
-    if "buttonalert" in text:
-        text = (text.replace("\n", "\\n").replace("\t", "\\t"))
-    buttons = []
-    note_data = ""
-    prev = 0
-    i = 0
-    alerts = []
-    for match in BTN_URL_REGEX.finditer(text):
-        n_escapes = 0
-        to_check = match.start(1) - 1
-        while to_check > 0 and text[to_check] == "\\":
-            n_escapes += 1
-            to_check -= 1
-
-        if n_escapes % 2 == 0:
-            note_data += text[prev:match.start(1)]
-            prev = match.end(1)
-            if match.group(3) == "buttonalert":
-                if bool(match.group(5)) and buttons:
-                    buttons[-1].append(InlineKeyboardButton(
-                        text=match.group(2),
-                        callback_data=f"alertmessage:{i}:{keyword}"
-                    ))
-                else:
-                    buttons.append([InlineKeyboardButton(
-                        text=match.group(2),
-                        callback_data=f"alertmessage:{i}:{keyword}"
-                    )])
-                i += 1
-                alerts.append(match.group(4))
-            elif bool(match.group(5)) and buttons:
-                buttons[-1].append(InlineKeyboardButton(
-                    text=match.group(2),
-                    url=match.group(4).replace(" ", "")
-                ))
-            else:
-                buttons.append([InlineKeyboardButton(
-                    text=match.group(2),
-                    url=match.group(4).replace(" ", "")
-                )])
-
-        else:
-            note_data += text[prev:to_check]
-            prev = match.start(1) - 1
-    else:
-        note_data += text[prev:]
-
-    try:
-        return note_data, buttons, alerts
-    except:
-        return note_data, buttons, None
-
-def remove_escapes(text: str) -> str:
-    res = ""
-    is_escaped = False
-    for counter in range(len(text)):
-        if is_escaped:
-            res += text[counter]
-            is_escaped = False
-        elif text[counter] == "\\":
-            is_escaped = True
-        else:
-            res += text[counter]
-    return res
-
-
-def humanbytes(size):
-    if not size:
-        return ""
-    power = 2**10
-    n = 0
-    Dic_powerN = {0: ' ', 1: 'Ki', 2: 'Mi', 3: 'Gi', 4: 'Ti'}
-    while size > power:
-        size /= power
-        n += 1
-    return str(round(size, 2)) + " " + Dic_powerN[n] + 'B'
-
-
-async def get_short(link):
-    # Shortener Website URL connect panrom
-    shortener_url = f"https://{SHORTLINK_URL}/api"
-    params = {'api': SHORTLINK_API, 'url': link}
-    
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(shortener_url, params=params, raise_for_status=True) as response:
-                data = await response.json()
-                # Server response-la irunthu short link edukkurom
-                return data["shortenedUrl"]
-    except Exception as e:
-        print(f"Shortener Error: {e}")
-        return link # Error vantha original link return aagirum
 
 # ----- START OF NEW UTILS CODE -----
 
@@ -604,20 +421,6 @@ async def check_verification(client, user_id):
         return True # Time mudiyala na access kedaikkum
         
     return False
-
-# ----- PUTHUSA ADD PANNA FUNCTION (get_clean_size) -----
-def get_clean_size(size):
-    if not size:
-        return "Unknown Size"
-    power = 2**10
-    n = 0
-    power_labels = {0: '', 1: 'K', 2: 'M', 3: 'G', 4: 'T'}
-    while size > power:
-        size /= power
-        n += 1
-    return f"{round(size, 2)} {power_labels[n]}B"
-
-# ----- END -----
 
 async def _channel_state(user_id: int, channel, client) -> str:
     """ok = member / join-request anuppiyirukkaanga | missing = join pannala | broken = channel check panna mudiyala (skip)"""

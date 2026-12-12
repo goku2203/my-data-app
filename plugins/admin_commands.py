@@ -34,22 +34,24 @@ async def master_admin_panel(bot: Client, message: Message):
 5. <code>/ping</code>
 <b>Check bot response speed</b>
 6. <code>/vsettings</code>
-<b>Verify Page Custom Settings Panel</b></blockquote>
+<b>Verify Page Custom Settings Panel</b>
+7. <code>/set_template</code>
+<b>Set custom IMDB template</b></blockquote>
 
 <blockquote><b>📁 Fɪʟᴇ Mᴀɴᴀɢᴇᴍᴇɴᴛ</b></blockquote>
-<blockquote>1. <code>/deletefiles</code> or <code>/df & /d</code>
+<blockquote>1. <code>/deletefiles</code> or <code>/d</code>
 <b>Delete selected files from database</b>
-2. <code>/cleandb</code> or <code>/cd & /c</code>
+2. <code>/cleandb</code> or <code>/c</code>
 <b>Remove all Cam / PreDVD prints</b>
-3. <code>/scanmovie</code> or <code>/sm & /s</code>
+3. <code>/scanmovie</code> or <code>/s</code>
 <b>Check HD and Cam files for a movie</b></blockquote>
 
 <blockquote><b>📡 Aᴜᴛᴏ Iɴᴅᴇx Cʜᴀɴɴᴇʟ</b></blockquote>
-<blockquote>1. <code>/addchannel</code>
+<blockquote>1. <code>/addindex</code>
 <b>Add a new index channel</b>
-2. <code>/delchannel</code>
+2. <code>/delindex</code>
 <b>Remove an index channel</b>
-3. <code>/listchannels</code>
+3. <code>/listindex</code>
 <b>View all index channels</b></blockquote>
 
 <blockquote><b>🔐 Fᴏʀᴄᴇ Sᴜʙsᴄʀɪʙᴇ</b></blockquote>

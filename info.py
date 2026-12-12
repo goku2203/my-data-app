@@ -23,14 +23,10 @@ API_ID = int(environ.get('API_ID', ''))
 API_HASH = environ.get('API_HASH', '')
 BOT_TOKEN = environ.get('BOT_TOKEN', '')
 
-# --- Keep Alive ---
-KEEP_ALIVE_URL = environ.get("KEEP_ALIVE_URL", "")
-
 # --- Modes & Settings ---
 HYPER_MODE = is_enabled(environ.get('HYPER_MODE', 'False'), False)
 REQUEST_FSUB_MODE = is_enabled(environ.get('REQUEST_FSUB_MODE', 'True'), True)
 BOT_START_TIME = time()
-CACHE_TIME = int(environ.get('CACHE_TIME', 300))
 USE_CAPTION_FILTER = is_enabled(environ.get('USE_CAPTION_FILTER', 'True'), True)
 
 PICS = environ.get('PICS', 'https://i.ibb.co/p6SmhYv3/photo.jpg https://i.ibb.co/k6M0CyGs/photo.jpg https://i.ibb.co/JRDZjtwT/photo.jpg https://i.ibb.co/prB7zBV0/photo.jpg https://i.ibb.co/SDjyjk4M/photo.jpg https://i.ibb.co/mFbGL4yW/photo.jpg https://i.ibb.co/23TMfwyF/photo.jpg').split()
@@ -38,11 +34,6 @@ PICS = environ.get('PICS', 'https://i.ibb.co/p6SmhYv3/photo.jpg https://i.ibb.co
 # --- Admins, Channels & Users ---
 ADMINS = [int(admin) if id_pattern.search(admin) else admin for admin in environ.get('ADMINS', '').split()]
 CHANNELS = [int(ch) if id_pattern.search(ch) else ch for ch in environ.get('CHANNELS', '').split()]
-auth_users = [int(user) if id_pattern.search(user) else user for user in environ.get('AUTH_USERS', '').split()]
-AUTH_USERS = (auth_users + ADMINS) if auth_users else []
-
-auth_grp = environ.get('AUTH_GROUPS', '')
-AUTH_GROUPS = [int(ch) for ch in auth_grp.split()] if auth_grp else None
 DEFAULT_AUTH_CHANNELS = [int(x) for x in environ.get("AUTH_CHANNEL", '').split() if x.lstrip('-').isdigit()]
 
 # --- MongoDB Information ---
@@ -65,16 +56,12 @@ P_TTI_SHOW_OFF = is_enabled(environ.get('P_TTI_SHOW_OFF', 'False'), False)
 IMDB = is_enabled(environ.get('IMDB', 'False'), False)
 SINGLE_BUTTON = is_enabled(environ.get('SINGLE_BUTTON', 'True'), True)
 CUSTOM_FILE_CAPTION = environ.get("CUSTOM_FILE_CAPTION", f"{script.CUSTOM_FILE_CAPTION}")
-BATCH_FILE_CAPTION = environ.get("BATCH_FILE_CAPTION", "  <em>File Name</em>: <code>{file_name}</code>\n\n   <em>File Size</em>:{file_size} \n\n <b><i>Latest Movies -</i> </b>")
 IMDB_TEMPLATE = environ.get("IMDB_TEMPLATE", " : <a href={url}>{title}</a> \n : {year} \n : {rating}/ 10 \n : {genres}")
 LONG_IMDB_DESCRIPTION = is_enabled(environ.get("LONG_IMDB_DESCRIPTION", "False"), False)
 SPELL_CHECK_REPLY = is_enabled(environ.get("SPELL_CHECK_REPLY", "True"), True)
 MAX_LIST_ELM = environ.get("MAX_LIST_ELM", None)
-INDEX_REQ_CHANNEL = int(environ.get('INDEX_REQ_CHANNEL', LOG_CHANNEL))
-FILE_STORE_CHANNEL = [int(ch) for ch in (environ.get('FILE_STORE_CHANNEL', '')).split()]
 MELCOW_NEW_USERS = is_enabled(environ.get('MELCOW_NEW_USERS', "True"), True)
 PROTECT_CONTENT = is_enabled(environ.get('PROTECT_CONTENT', "False"), False)
-PUBLIC_FILE_STORE = is_enabled(environ.get('PUBLIC_FILE_STORE', "False"), True)
 
 # --- Shortlink Configurations ---
 SHORTLINK_URL = environ.get("SHORTLINK_URL", "arolinks.com")

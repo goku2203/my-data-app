@@ -1,32 +1,27 @@
 import time
-import os
 import logging
 import random
 import asyncio
 import re
-import json
 import base64
 import html
 from datetime import datetime, timedelta
 
 
 from pyrogram import Client, filters, enums
-from pyrogram.errors import FloodWait
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from Script import script
 from database.ia_filterdb import Media, get_file_details, unpack_new_file_id
 from database.users_chats_db import db
-from database.connections_mdb import active_connection
-from info import CHANNELS, ADMINS, LOG_CHANNEL, VERIFY_LOG_CHANNEL, PICS, BATCH_FILE_CAPTION, CUSTOM_FILE_CAPTION, PROTECT_CONTENT, FILE_CHANNELS, FILE_CHANNEL_SENDING_MODE, FILE_AUTO_DELETE_SECONDS, IS_VERIFY
-from utils import get_settings, get_size, is_subscribed, save_group_settings, temp, create_invite_links, get_verify_link, check_verification, verify_user, clean_filename, parse_pre, build_settings_markup
+from info import ADMINS, LOG_CHANNEL, VERIFY_LOG_CHANNEL, PICS, CUSTOM_FILE_CAPTION, FILE_CHANNELS, FILE_CHANNEL_SENDING_MODE, FILE_AUTO_DELETE_SECONDS, IS_VERIFY
+from utils import get_settings, get_size, save_group_settings, temp, get_verify_link, check_verification, verify_user, parse_pre, build_settings_markup
 from plugins.menu import START_BUTTONS
 from plugins.fsub_manager import fsub_gate
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
-BATCH_FILES = {}
 PENDING_VERIFY_FILES = {}
 AUTO_DELETE_SECONDS = 15
 VERIFY_SHAPE = re.compile(r'^[A-Za-z]{3,10}_\d{6,12}_[A-Za-z]{2,10}_.+$')
@@ -306,23 +301,20 @@ async def start(client, message):
             raw_caption = "Unknown Filename"
             
             try:
-                if not data.startswith("BATCH") and not data.startswith("DSTORE"):
-                    files_ = await get_file_details(data)
-                    if not files_ and "_" in data:
-                        try:
-                            _, temp_file_id = data.split('_', 1)
-                            files_ = await get_file_details(temp_file_id)
-                        except Exception:
-                            pass
+                files_ = await get_file_details(data)
+                if not files_ and "_" in data:
+                    try:
+                        _, temp_file_id = data.split('_', 1)
+                        files_ = await get_file_details(temp_file_id)
+                    except Exception:
+                        pass
 
-                    if not files_:
-                        await anim_msg.edit_text(script.DELETED_FILE_TXT, parse_mode=enums.ParseMode.HTML)
-                        asyncio.create_task(auto_delete_helper(anim_msg, 30))
-                        return
+                if not files_:
+                    await anim_msg.edit_text(script.DELETED_FILE_TXT, parse_mode=enums.ParseMode.HTML)
+                    asyncio.create_task(auto_delete_helper(anim_msg, 30))
+                    return
 
-                    raw_caption = getattr(files_[0], 'caption', '') or (files_[0].get('caption', '') if isinstance(files_[0], dict) else '')
-                else:
-                    raw_caption = "Batch Files Request"
+                raw_caption = getattr(files_[0], 'caption', '') or (files_[0].get('caption', '') if isinstance(files_[0], dict) else '')
             except Exception as e:
                 logger.error(f"Error getting file details: {e}")
                 
@@ -363,99 +355,6 @@ async def start(client, message):
         file_id = data
         pre = ""
     
-    if data.split("-", 1)[0] == "BATCH":
-        sts = await message.reply("Please wait")
-        file_id = data.split("-", 1)[1]
-        msgs = BATCH_FILES.get(file_id)
-        if not msgs:
-            file = await client.download_media(file_id)
-            try: 
-                with open(file) as file_data:
-                    msgs=json.loads(file_data.read())
-            except:
-                await sts.edit("FAILED")
-                return await client.send_message(LOG_CHANNEL, "UNABLE TO OPEN FILE.")
-            os.remove(file)
-            BATCH_FILES[file_id] = msgs
-        for msg in msgs:
-            title = clean_filename(msg.get("title", ""))
-            safe_title = html.escape(title)
-            size=get_size(int(msg.get("size", 0)))
-            f_caption=clean_filename(msg.get("caption", ""))
-            
-            if BATCH_FILE_CAPTION:
-                try:
-                    f_caption=BATCH_FILE_CAPTION.format(file_name=safe_title, file_size=size, file_caption=f_caption)
-                except Exception as e:
-                    logger.exception(e)
-                    f_caption=safe_title
-            if not f_caption:
-                f_caption = safe_title
-            try:
-                await client.send_cached_media(
-                    chat_id=message.from_user.id,
-                    file_id=msg.get("file_id"),
-                    caption=f_caption,
-                    parse_mode=enums.ParseMode.HTML, 
-                    protect_content=False, 
-                    )
-            except FloodWait as e:
-                await asyncio.sleep(e.x)
-                await client.send_cached_media(
-                    chat_id=message.from_user.id,
-                    file_id=msg.get("file_id"),
-                    caption=f_caption,
-                    parse_mode=enums.ParseMode.HTML,
-                    protect_content=False, 
-                    )
-            except Exception as e:
-                logger.warning(e, exc_info=True)
-                continue
-            await asyncio.sleep(1) 
-        await sts.delete()
-        return
-    elif data.split("-", 1)[0] == "DSTORE":
-        sts = await message.reply("Please wait")
-        b_string = data.split("-", 1)[1]
-        decoded = (base64.urlsafe_b64decode(b_string + "=" * (-len(b_string) % 4))).decode("ascii")
-        try:
-            f_msg_id, l_msg_id, f_chat_id, protect = decoded.split("_", 3)
-        except:
-            f_msg_id, l_msg_id, f_chat_id = decoded.split("_", 2)
-            protect = "/pbatch" if PROTECT_CONTENT else "batch"
-        diff = int(l_msg_id) - int(f_msg_id)
-        async for msg in client.iter_messages(int(f_chat_id), int(l_msg_id), int(f_msg_id)):
-            if msg.media:
-                media = getattr(msg, msg.media.value)
-                file_name = clean_filename(getattr(media, 'file_name', ''))
-                safe_file_name = html.escape(file_name)
-                f_caption = clean_filename(getattr(msg, 'caption', file_name))
-                if BATCH_FILE_CAPTION:
-                    try:
-                        f_caption=BATCH_FILE_CAPTION.format(file_name=safe_file_name, file_size=get_size(getattr(media, 'file_size', 0)), file_caption=f_caption)
-                    except Exception as e:
-                        logger.exception(e)
-                try:
-                    await msg.copy(message.chat.id, caption=f_caption, parse_mode=enums.ParseMode.HTML, protect_content=False) 
-                except FloodWait as e:
-                    await asyncio.sleep(e.x)
-                    await msg.copy(message.chat.id, caption=f_caption, parse_mode=enums.ParseMode.HTML, protect_content=False) 
-                except Exception as e:
-                    logger.exception(e)
-                    continue
-            elif msg.empty:
-                continue
-            else:
-                try:
-                    await msg.copy(message.chat.id, protect_content=False) 
-                except FloodWait as e:
-                    await asyncio.sleep(e.x)
-                    await msg.copy(message.chat.id, protect_content=False) 
-                except Exception as e:
-                    logger.exception(e)
-                    continue
-            await asyncio.sleep(1) 
-        return await sts.delete()
         
     files_ = await get_file_details(file_id)
     if not files_:
@@ -536,34 +435,6 @@ async def start(client, message):
     except Exception:
         pass
 
-@Client.on_message(filters.command('channel') & filters.user(ADMINS))
-async def channel_info(bot, message):
-    if isinstance(CHANNELS, (int, str)):
-        channels = [CHANNELS]
-    elif isinstance(CHANNELS, list):
-        channels = CHANNELS
-    else:
-        raise ValueError("Unexpected type of CHANNELS")
-
-    text = '📑 **Indexed channels/groups**\n'
-    for channel in channels:
-        chat = await bot.get_chat(channel)
-        if chat.username:
-            text += '\n@' + chat.username
-        else:
-            text += '\n' + chat.title or chat.first_name
-
-    text += f'\n\n**Total:** {len(CHANNELS)}'
-
-    if len(text) < 4096:
-        await message.reply(text)
-    else:
-        file = 'Indexed channels.txt'
-        with open(file, 'w') as f:
-            f.write(text)
-        await message.reply_document(file)
-        os.remove(file)
-
 @Client.on_message(filters.command('logs') & filters.user(ADMINS))
 async def log_file(bot, message):
     try:
@@ -616,67 +487,27 @@ async def delete(bot, message):
                 await msg.edit('File not found in database')
 
 
-@Client.on_message(filters.command('deleteall') & filters.user(ADMINS))
-async def delete_all_index(bot, message):
-    await message.reply_text(
-        'This will delete all indexed files.\nDo you want to continue??',
-        reply_markup=InlineKeyboardMarkup(
-            [
-                [
-                    InlineKeyboardButton(
-                        text="YES", callback_data="autofilter_delete"
-                    )
-                ],
-                [
-                    InlineKeyboardButton(
-                        text="CANCEL", callback_data="close_data"
-                    )
-                ],
-            ]
-        ),
-        quote=True,
-    )
-
-@Client.on_callback_query(filters.regex(r'^autofilter_delete'))
-async def delete_all_index_confirm(bot, message):
-    await Media.collection.drop()
-    await message.answer('by tamiltechgk')
-    await message.message.edit('Succesfully Deleted All The Indexed Files.')
-
 @Client.on_message(filters.command('settings') & filters.user(ADMINS))
 async def settings(client, message):
     userid = message.from_user.id if message.from_user else None
     if not userid:
-        return await message.reply(f"You are anonymous admin. Use /connect {message.chat.id} in PM")
+        return await message.reply("You are an anonymous admin. Please use this command with your personal account.")
     chat_type = message.chat.type
 
     if chat_type == enums.ChatType.PRIVATE:
-        grpid = await active_connection(str(userid))
-        if grpid is not None:
-            grp_id = grpid
-            try:
-                chat = await client.get_chat(grpid)
-                title = chat.title
-            except:
-                await message.reply_text("Make sure I'm present in your group!!", quote=True)
-                return
-        else:
-            await message.reply_text("I'm not connected to any groups!", quote=True)
-            return
-
+        grp_id = message.chat.id
+        title = "Bot PM"
     elif chat_type in [enums.ChatType.GROUP, enums.ChatType.SUPERGROUP]:
         grp_id = message.chat.id
         title = message.chat.title
-
-    else:
-        return
-
-    st = await client.get_chat_member(grp_id, userid)
-    if (
+        st = await client.get_chat_member(grp_id, userid)
+        if (
             st.status != enums.ChatMemberStatus.ADMINISTRATOR
             and st.status != enums.ChatMemberStatus.OWNER
-            and str(userid) not in ADMINS
-    ):
+            and userid not in ADMINS and str(userid) not in ADMINS
+        ):
+            return
+    else:
         return
 
     settings = await get_settings(grp_id)
@@ -694,44 +525,55 @@ async def settings(client, message):
 
 @Client.on_message(filters.command('set_template'))
 async def save_template(client, message):
-    sts = await message.reply("Checking template")
     userid = message.from_user.id if message.from_user else None
     if not userid:
-        return await message.reply(f"You are anonymous admin. Use /connect {message.chat.id} in PM")
+        return await message.reply("You are an anonymous admin. Please use this command with your personal account.")
     chat_type = message.chat.type
+    is_bot_admin = userid in ADMINS or str(userid) in ADMINS
 
     if chat_type == enums.ChatType.PRIVATE:
-        grpid = await active_connection(str(userid))
-        if grpid is not None:
-            grp_id = grpid
-            try:
-                chat = await client.get_chat(grpid)
-                title = chat.title
-            except:
-                await message.reply_text("Make sure I'm present in your group!!", quote=True)
-                return
-        else:
-            await message.reply_text("I'm not connected to any groups!", quote=True)
+        if not is_bot_admin:
             return
+        if len(message.command) < 2:
+            return await message.reply(
+                "<b>Usage:</b>\n"
+                "• <code>/set_template &lt;template&gt;</code> (for Bot PM)\n"
+                "• <code>/set_template -100xxxxxxxxxx &lt;template&gt;</code> (for a Group)",
+                parse_mode=enums.ParseMode.HTML,
+                quote=True,
+            )
+        first_arg = message.command[1]
+        if re.fullmatch(r"-100\d+", first_arg) and len(message.command) >= 3:
+            grp_id = int(first_arg)
+            template = message.text.split(None, 2)[2]
+            try:
+                chat = await client.get_chat(grp_id)
+                title = chat.title or str(grp_id)
+            except Exception:
+                title = str(grp_id)
+        else:
+            grp_id = message.chat.id
+            title = "Bot PM"
+            template = message.text.split(" ", 1)[1]
     elif chat_type in [enums.ChatType.GROUP, enums.ChatType.SUPERGROUP]:
         grp_id = message.chat.id
         title = message.chat.title
+        st = await client.get_chat_member(grp_id, userid)
+        if (
+            st.status != enums.ChatMemberStatus.ADMINISTRATOR
+            and st.status != enums.ChatMemberStatus.OWNER
+            and not is_bot_admin
+        ):
+            return
+        if len(message.command) < 2:
+            return await message.reply("<b>Usage:</b> <code>/set_template &lt;template&gt;</code>", parse_mode=enums.ParseMode.HTML, quote=True)
+        template = message.text.split(" ", 1)[1]
     else:
         return
 
-    st = await client.get_chat_member(grp_id, userid)
-    if (
-            st.status != enums.ChatMemberStatus.ADMINISTRATOR
-            and st.status != enums.ChatMemberStatus.OWNER
-            and str(userid) not in ADMINS
-    ):
-        return
-
-    if len(message.command) < 2:
-        return await sts.edit("No Input!!")
-    template = message.text.split(" ", 1)[1]
+    sts = await message.reply("⏳ Saving template...")
     await save_group_settings(grp_id, 'template', template)
-    await sts.edit(f"Successfully changed template for {title} to\n\n{template}")
+    await sts.edit(f"✅ Successfully changed template for <b>{html.escape(str(title))}</b> to:\n\n<code>{html.escape(template)}</code>", parse_mode=enums.ParseMode.HTML)
 
 @Client.on_message(filters.command("plan") & filters.private)
 async def premium_plans(client, message):

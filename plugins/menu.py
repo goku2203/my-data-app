@@ -27,7 +27,7 @@ START_BUTTONS = [
     ]
 ]
 
-@Client.on_callback_query(filters.regex("^(start|start_data|help|about|source|connection)$"))
+@Client.on_callback_query(filters.regex("^(start|start_data|help|about)$"))
 async def menu_callbacks_handler(client: Client, query: CallbackQuery):
     data = query.data
     
@@ -56,7 +56,6 @@ async def menu_callbacks_handler(client: Client, query: CallbackQuery):
                 InlineKeyboardButton("🔍 Rᴇᴏ̨ᴜᴇsᴛ Mᴏᴠɪᴇ", url="https://t.me/Tamilmovieslink_bot")
             ],
             [
-                InlineKeyboardButton("🔗 Mʏ Cᴏɴɴᴇᴄᴛɪᴏɴs", callback_data="connection"),
                 InlineKeyboardButton("💎 Pʀᴇᴍɪᴜᴍ Pʟᴀɴs", callback_data="premium_data")
             ],
             [
@@ -94,36 +93,3 @@ async def menu_callbacks_handler(client: Client, query: CallbackQuery):
         )
         return await query.answer()
 
-    elif data == "source":
-        buttons = [[
-            InlineKeyboardButton('⬅️ Bᴀᴄᴋ', callback_data='about'),
-            InlineKeyboardButton('🧑‍💻 Cᴏɴᴛᴀᴄᴛ Aᴅᴍɪɴ', url='https://t.me/Tamilmovieslink_bot')
-        ]]
-        reply_markup = InlineKeyboardMarkup(buttons)
-        
-        await query.message.edit_media(
-            media=InputMediaPhoto(
-                media=random.choice(PICS),
-                caption=script.SOURCE_TXT,
-                parse_mode=enums.ParseMode.HTML
-            ),
-            reply_markup=reply_markup
-        )
-        return await query.answer()
-
-    elif data == "connection":
-        buttons = [[
-            InlineKeyboardButton('⬅️ Bᴀᴄᴋ', callback_data='help'),
-            InlineKeyboardButton('🧑‍💻 Cᴏɴᴛᴀᴄᴛ Aᴅᴍɪɴ', url='https://t.me/Tamilmovieslink_bot')
-        ]]
-        reply_markup = InlineKeyboardMarkup(buttons)
-        
-        await query.message.edit_media(
-            media=InputMediaPhoto(
-                media=random.choice(PICS),
-                caption=script.CONNECTION_TXT,
-                parse_mode=enums.ParseMode.HTML
-            ),
-            reply_markup=reply_markup
-        )
-        return await query.answer()

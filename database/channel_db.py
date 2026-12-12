@@ -1,7 +1,7 @@
 from motor.motor_asyncio import AsyncIOMotorClient
 from info import DATABASE_URI, DATABASE_NAME
 
-client = AsyncIOMotorClient(DATABASE_URI)
+client = AsyncIOMotorClient(DATABASE_URI, serverSelectionTimeoutMS=15000, connectTimeoutMS=15000)
 db = client[DATABASE_NAME]
 channel_col = db['auto_index_channels']
 

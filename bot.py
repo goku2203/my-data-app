@@ -31,7 +31,7 @@ from pyrogram import Client, __version__, enums
 from pyrogram.raw.all import layer
 from database.ia_filterdb import Media
 from database.users_chats_db import db
-from info import SESSION, API_ID, API_HASH, BOT_TOKEN, LOG_STR, LOG_CHANNEL, KEEP_ALIVE_URL, DEFAULT_AUTH_CHANNELS, RENDER_URL, ADMINS
+from info import SESSION, API_ID, API_HASH, BOT_TOKEN, LOG_STR, LOG_CHANNEL, DEFAULT_AUTH_CHANNELS, RENDER_URL, ADMINS
 from utils import temp
 from typing import Union, Optional, AsyncGenerator
 from pyrogram import types
@@ -219,6 +219,11 @@ async def auto_restart(client):
             logging.error(f"Restart notice failed: {e}")
 
         _write_flag({"date": today, "pending": True, "chat_id": LOG_CHANNEL, "msg_id": msg_id})
+        try:
+            if hasattr(client, "web_app") and client.web_app:
+                await client.web_app.cleanup()
+        except Exception:
+            pass
         os.execl(sys.executable, sys.executable, *sys.argv)
 
 class Bot(Client):
@@ -247,15 +252,42 @@ class Bot(Client):
         except Exception as e:
             logging.error(f"  Web Server Error: {e}")
 
-        # Bot start aagum pothu maintenance status edukka
-        temp.MAINT_MODE = await db.get_maintenance()
-        
-        b_users, b_chats = await db.get_banned()
-        temp.BANNED_USERS = b_users
-        temp.BANNED_CHATS = b_chats
+        # Bot start aagum pothu maintenance status edukka (timeout guard prevents startup hang)
+        logging.info("Loading settings & ban list from MongoDB...")
+        try:
+            temp.MAINT_MODE = await asyncio.wait_for(db.get_maintenance(), timeout=20)
+            b_users, b_chats = await asyncio.wait_for(db.get_banned(), timeout=20)
+            temp.BANNED_USERS = b_users
+            temp.BANNED_CHATS = b_chats
+            logging.info("MongoDB startup load complete.")
+        except Exception as e:
+            logging.error(f"MongoDB startup load warning (using defaults): {e}")
+            temp.MAINT_MODE = False
+            temp.BANNED_USERS = []
+            temp.BANNED_CHATS = []
 
-        await super().start()
-        await Media.ensure_indexes()
+        logging.info("Connecting to Telegram (Pyrogram start)...")
+        from pyrogram.errors import FloodWait
+        for attempt in range(1, 6):
+            try:
+                await asyncio.wait_for(super().start(), timeout=60)
+                break
+            except FloodWait as fw:
+                wait_s = getattr(fw, "value", getattr(fw, "x", 15))
+                logging.warning(f"Telegram FloodWait during startup: sleeping {wait_s}s (attempt {attempt}/5)")
+                await asyncio.sleep(wait_s + 1)
+            except Exception as e:
+                logging.error(f"Telegram start attempt {attempt}/5 failed: {e}")
+                if attempt == 5:
+                    raise
+                await asyncio.sleep(5)
+
+        async def _ensure_indexes_bg():
+            try:
+                await Media.ensure_indexes()
+            except Exception as e:
+                logging.error(f"Media.ensure_indexes error: {e}")
+        asyncio.create_task(_ensure_indexes_bg())
 
         me = await self.get_me()
         temp.ME = me.id
@@ -301,6 +333,11 @@ class Bot(Client):
             logging.error(f"LOG_CHANNEL Error: {e}")
 
     async def stop(self, *args, **kwargs):
+        try:
+            if hasattr(self, "web_app") and self.web_app:
+                await self.web_app.cleanup()
+        except Exception:
+            pass
         await super().stop(*args, **kwargs)
         logging.info("Bot stopped. Bye.")
 
