@@ -54,6 +54,12 @@ async def master_admin_panel(bot: Client, message: Message):
 3. <code>/listindex</code>
 <b>View all index channels</b></blockquote>
 
+<blockquote><b>🎬 Autopost channels</b></blockquote>
+<blockquote><code>/settamil -100xxxxxxxxxx</code> — Indian audio without English
+<code>/sethollywood -100xxxxxxxxxx</code> — Includes English audio
+<code>/postchannels</code> — Show both destinations
+<code>/autopost</code> — Switch all posts on or off</blockquote>
+
 <blockquote><b>🔐 Fᴏʀᴄᴇ Sᴜʙsᴄʀɪʙᴇ</b></blockquote>
 <blockquote>1. <code>/addfsub</code>
 <b>Add Force Subscribe channel</b>

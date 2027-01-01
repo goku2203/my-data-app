@@ -36,7 +36,7 @@ FSUB_POLL_SECONDS = int(os.environ.get("FSUB_POLL_SECONDS", 8))# event miss aana
 
 # ==========================================================
 #  🎨 FSUB DESIGN  (text only - image illa)
-#  Font  : Small-Caps  |  Style : Blockquote + status list
+#  Text prompt with numbered channel pairs and a manual membership check
 # ==========================================================
 _SC = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ᴀʙᴄᴅᴇғɢʜɪᴊᴋʟᴍɴᴏᴘǫʀsᴛᴜᴠᴡxʏᴢ")
 
@@ -44,30 +44,6 @@ _SC = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ᴀʙᴄᴅᴇғɢʜɪᴊᴋ�
 def sc(text: str) -> str:
     """normal text -> ꜱᴍᴀʟʟ ᴄᴀᴘꜱ font"""
     return text.lower().translate(_SC)
-
-
-def _short(title: str, limit: int = 26) -> str:
-    title = (title or "Channel").strip()
-    return title if len(title) <= limit else title[: limit - 1] + "…"
-
-
-def _prompt_text(mention: str, rows: list) -> str:
-    """rows = [(title_html, joined_bool), ...]"""
-    lines = []
-    for title, joined in rows:
-        lines.append(f"✅  <s>{title}</s>" if joined else f"❌  <b>{title}</b>")
-    status = "\n".join(lines)
-
-    text = (
-        f"<b>🔒 {sc('access locked')}</b>\n\n"
-        f"<blockquote>👋 {mention}, {sc('join all the channels below to unlock this bot')}.</blockquote>\n\n"
-        f"<b>📋 {sc('required channels')}</b>\n"
-        f"{status}\n\n"
-    )
-    if REQUEST_FSUB_MODE:
-        text += f"<i>📨 {sc('tap request to join - no need to wait for approval')}.</i>\n"
-    text += f"<i>⚡ {sc('access unlocks automatically after you join')}.</i>"
-    return text
 
 
 def _done_text(mention: str) -> str:
@@ -113,19 +89,17 @@ async def _delete_later(msg, delay):
     await _delete(msg)
 
 
-async def _build(client, mention: str, missing_set: set):
-    """text + buttons ready pannum. Channel name kaattaama "Channel 1, 2.." nu kaattum. Join pannathathukku mattum button varum."""
-    channels = await get_auth_channels_cached()
-    links = await create_invite_links(client)
-    shown = [ch for ch in channels if ch in links]
-
-    rows, buttons = [], []
-    for num, ch in enumerate(shown, start=1):  # number fixed - join panna channel number maaraadhu
-        joined = ch not in missing_set
-        rows.append((f"{sc('channel')} {num}", joined))
-        if not joined:
-            buttons.append([InlineKeyboardButton(f"📢 {sc('join channel')} {num}", url=links[ch])])
-    return _prompt_text(mention, rows), InlineKeyboardMarkup(buttons)
+def _build(mention, missing, links):
+    text = f"<i>Hey {mention}\n\nPlease Join All My Update Channels To Use Me!</i>"
+    # Keep the original numbering when a user joins just one of the channels.
+    buttons = [
+        InlineKeyboardButton(f"Join Channel {number}", url=url)
+        for number, (channel, url) in enumerate(links.items(), 1)
+        if channel in missing
+    ]
+    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    rows.append([InlineKeyboardButton("♻️ Try Again", callback_data="fsub_retry")])
+    return text, InlineKeyboardMarkup(rows)
 
 
 # ==========================================================
@@ -172,7 +146,7 @@ async def fsub_gate(client, message, resume=None) -> bool:
         return False
 
     mention = user.mention
-    text, markup = await _build(client, mention, set(missing))
+    text, markup = _build(mention, set(missing), links)
 
     try:
         sent = await message.reply_text(
@@ -239,15 +213,15 @@ async def _refresh(client, key) -> bool:
         links = await create_invite_links(client)
         missing = [ch for ch in missing if ch in links]
 
+        if PENDING.get(key) is not pend:
+            return False
         if not missing:
             if PENDING.pop(key, None) is pend:
                 await _complete(client, key, pend)
             return True
 
         if set(missing) != set(pend.missing):
-            # oru channel join pannitaanga -> ✅ kaattitu button remove pannum
-            pend.missing = missing
-            text, markup = await _build(client, pend.mention, set(missing))
+            text, markup = _build(pend.mention, set(missing), links)
             try:
                 await pend.prompt.edit_text(
                     text, reply_markup=markup,
@@ -258,6 +232,8 @@ async def _refresh(client, key) -> bool:
                 pass
             except Exception as e:
                 logger.warning(f"[FSUB] prompt edit failed: {e}")
+                return False
+            pend.missing = missing
         return False
     except Exception as e:
         logger.exception(f"[FSUB] refresh error: {e}")
@@ -338,6 +314,21 @@ async def fsub_member_update(client, update):
             await forget_membership(user.id, update.chat.id)
     except Exception as e:
         logger.error(f"[FSUB] member update error: {e}")
+
+
+@Client.on_callback_query(filters.regex(r"^fsub_retry$"))
+async def retry_fsub(client, query):
+    if not query.message:
+        return await query.answer("Open your file link again.", show_alert=True)
+    key = (query.message.chat.id, query.from_user.id)
+    pend = PENDING.get(key)
+    if not pend or pend.prompt.id != query.message.id:
+        return await query.answer("Open your file link again or send /start.", show_alert=True)
+    if pend.busy:
+        return await query.answer("Already checking your membership…")
+    await query.answer("Checking your membership…")
+    if PENDING.get(key) is pend:
+        await _refresh(client, key)
 
 
 @Client.on_callback_query(filters.regex(r"^checksub"))
