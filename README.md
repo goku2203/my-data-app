@@ -1,4 +1,4 @@
-**[Render Free deployment and upgrade guide](RENDER.md)**
+<!-- **[Render Free deployment and upgrade guide](RENDER.md)** -->
 
 <div align="center">
 
