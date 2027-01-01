@@ -19,7 +19,13 @@ def is_enabled(value, default):
 # --- Bot Credentials ---
 BOT_USERNAME = environ.get("BOT_USERNAME", "Mikasa_Lovely_bot")
 SESSION = environ.get('SESSION', 'Media_search')
-API_ID = int(environ.get('API_ID', ''))
+required = ("API_ID", "API_HASH", "BOT_TOKEN", "DATABASE_URI", "ADMINS", "LOG_CHANNEL")
+missing = [key for key in required if not environ.get(key, "").strip()]
+if missing:
+    raise RuntimeError("Missing environment variables: " + ", ".join(missing))
+if not environ["API_ID"].strip().isdigit():
+    raise RuntimeError("API_ID must be a number")
+API_ID = int(environ["API_ID"])
 API_HASH = environ.get('API_HASH', '')
 BOT_TOKEN = environ.get('BOT_TOKEN', '')
 
@@ -47,9 +53,9 @@ FILE_CHANNEL_SENDING_MODE = is_enabled(environ.get('FILE_CHANNEL_SENDING_MODE', 
 FILE_AUTO_DELETE_SECONDS = int(environ.get('FILE_AUTO_DELETE_SECONDS', 3600))
 
 # --- Logs & Support ---
-LOG_CHANNEL = int(environ.get('LOG_CHANNEL', '-1002793224320'))
+LOG_CHANNEL = int(environ['LOG_CHANNEL'])
 SUPPORT_CHAT = environ.get('SUPPORT_CHAT', 'https://t.me/Tamilmovieslink_bot')
-VERIFY_LOG_CHANNEL = int(environ.get('VERIFY_LOG_CHANNEL', '-1002729140893'))
+VERIFY_LOG_CHANNEL = int(environ.get('VERIFY_LOG_CHANNEL') or LOG_CHANNEL)
 
 # --- UI & Custom Features ---
 P_TTI_SHOW_OFF = is_enabled(environ.get('P_TTI_SHOW_OFF', 'False'), False)
@@ -92,16 +98,6 @@ CAM_DB_CHANNEL = int(environ.get("CAM_DB_CHANNEL", "-1003952875911"))
 # --- API Integrations ---
 TMDB_API_KEY = environ.get("TMDB_API_KEY", "")
 
-# --- Render URL Setup ---
-RENDER_URL = (environ.get("RENDER_URL") or environ.get("RENDER_EXTERNAL_URL") or "https://my-data-app-lovv.onrender.com").rstrip("/")
-
-# --- Log Summary Setup ---
-LOG_STR = "Current Customized Configurations are:-\n"
-LOG_STR += ("IMDB Results are enabled, Bot will be showing imdb details for you queries.\n" if IMDB else "IMBD Results are disabled.\n")
-LOG_STR += ("P_TTI_SHOW_OFF found , Users will be redirected to send /start to Bot PM instead of sending file file directly\n" if P_TTI_SHOW_OFF else "P_TTI_SHOW_OFF is disabled files will be send in PM, instead of sending start.\n")
-LOG_STR += ("SINGLE_BUTTON is Found, filename and files size will be shown in a single button instead of two separate buttons\n" if SINGLE_BUTTON else "SINGLE_BUTTON is disabled , filename and file_sixe will be shown as different buttons\n")
-LOG_STR += (f"CUSTOM_FILE_CAPTION enabled with value {CUSTOM_FILE_CAPTION}, your files will be send along with this customized caption.\n" if CUSTOM_FILE_CAPTION else "No CUSTOM_FILE_CAPTION Found, Default captions of file will be used.\n")
-LOG_STR += ("Long IMDB storyline enabled." if LONG_IMDB_DESCRIPTION else "LONG_IMDB_DESCRIPTION is disabled , Plot will be shorter.\n")
-LOG_STR += ("Spell Check Mode Is Enabled, bot will be suggesting related movies if movie not found\n" if SPELL_CHECK_REPLY else "SPELL_CHECK_REPLY Mode disabled\n")
-LOG_STR += (f"MAX_LIST_ELM Found, long list will be shortened to first {MAX_LIST_ELM} elements\n" if MAX_LIST_ELM else "Full List of casts and crew will be shown in imdb template, restrict them by adding a value to MAX_LIST_ELM\n")
-LOG_STR += f"Your current IMDB template is {IMDB_TEMPLATE}"
+# Render supplies the public URL automatically for web services.
+RENDER_URL = (environ.get("RENDER_URL") or environ.get("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
+KEEP_ALIVE = is_enabled(environ.get("KEEP_ALIVE"), True)

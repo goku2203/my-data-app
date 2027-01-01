@@ -5,23 +5,30 @@ import os
 import aiohttp
 import time
 from datetime import datetime, timedelta
-import base64
-import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 
 from pyrogram.errors import InputUserDeactivated, UserNotParticipant, FloodWait, UserIsBlocked, PeerIdInvalid, ChatAdminRequired, ChannelInvalid, ChannelPrivate, ChatIdInvalid
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from pyrogram import enums
 from pyrogram.enums import ChatMemberStatus
 
-from imdb import IMDb
+from functools import lru_cache
 
-from info import LONG_IMDB_DESCRIPTION, MAX_LIST_ELM, VERIFY_EXPIRE, IS_VERIFY, SHORTLINK_URL, SHORTLINK_API, REQUEST_FSUB_MODE, RENDER_URL, LOG_CHANNEL
+from info import LONG_IMDB_DESCRIPTION, MAX_LIST_ELM, IS_VERIFY, REQUEST_FSUB_MODE, LOG_CHANNEL
 from database.users_chats_db import db
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
-imdb = IMDb('http') 
+# Cinemagoer uses synchronous HTTP. Lazy loading keeps idle workers small.
+_imdb_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="imdb")
+
+
+@lru_cache(maxsize=1)
+def _imdb_client():
+    from imdb import IMDb
+    return IMDb('http', timeout=6)
+
 
 JOIN_REQUEST_USERS = {}
 
@@ -158,6 +165,16 @@ async def create_invite_links(client) -> dict:
     return {ch: url for ch, url in zip(channels, results) if url}
 
 async def get_poster(query, bulk=False, id=False, file=None):
+    try:
+        lookup = asyncio.get_running_loop().run_in_executor(_imdb_pool, _lookup_poster, query, bulk, id, file)
+        return await asyncio.wait_for(lookup, timeout=9)
+    except Exception as exc:
+        logger.warning("IMDb unavailable (%s)", type(exc).__name__)
+        return None
+
+
+def _lookup_poster(query, bulk, id, file):
+    imdb = _imdb_client()
     if not id:
         # https://t.me/GetTGLink/4183
         query = (query.strip()).lower()
@@ -310,6 +327,8 @@ async def get_settings(group_id):
     settings = temp.SETTINGS.get(group_id)
     if not settings:
         settings = await db.get_settings(group_id)
+        if len(temp.SETTINGS) >= 1000:
+            temp.SETTINGS.pop(next(iter(temp.SETTINGS)))
         temp.SETTINGS[group_id] = settings
     return settings
     
@@ -322,9 +341,9 @@ async def save_group_settings(group_id, key, value):
 def get_size(size):
     """Get size in readable format"""
     units = ["Bytes", "KB", "MB", "GB", "TB", "PB", "EB"]
-    size = float(size)
+    size = float(size or 0)
     i = 0
-    while size >= 1024.0 and i < len(units):
+    while size >= 1024.0 and i < len(units) - 1:
         i += 1
         size /= 1024.0
         
@@ -346,53 +365,6 @@ def list_to_str(k):
         return ' '.join(f'{elem}, ' for elem in k)
 
 
-
-# ----- START OF NEW UTILS CODE -----
-
-async def get_verify_link(user_id, file_id=None):
-    bot_username = temp.U_NAME if temp.U_NAME else "Mikasa_Lovely_bot"
-         
-    if file_id:
-        link = f"https://telegram.me/{bot_username}?start=verify_{user_id}_{file_id}"
-    else:
-        link = f"https://telegram.me/{bot_username}?start=verify_{user_id}"
-             
-    encoded_link = urllib.parse.quote(link)
-    api_url = f"https://{SHORTLINK_URL}/api?api={SHORTLINK_API}&url={encoded_link}&format=text"
-         
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(api_url) as response:
-                if response.status == 200:
-                    short_link = await response.text()
-                else:
-                    short_link = link
-    except Exception as e:
-        print(f"Shortener URL Error: {e}")
-        short_link = link
-
-    # Arolinks URL-a Base64 la hide panni unga Render Verify Page-kku anuppurom
-    try:
-        clean_short_link = short_link.strip().strip('"').strip("'")
-        if clean_short_link.startswith("{"):
-            try:
-                import json
-                js = json.loads(clean_short_link)
-                clean_short_link = js.get("shortenedUrl", clean_short_link)
-            except Exception:
-                pass
-        if not clean_short_link.startswith("http"):
-            clean_short_link = link
-
-        encoded_url = base64.urlsafe_b64encode(clean_short_link.encode('utf-8')).decode('utf-8').rstrip('=')
-        
-        # Unga exact Render URL inga hardcode panniyachu (Entha error-um varathu)
-        render_base_url = RENDER_URL
-            
-        return f"{render_base_url}/verify?code={encoded_url}"
-    except Exception as e:
-        print(f"Verify Route Error: {e}")
-        return short_link
 
 async def verify_user(user_id):
     # Admin set panna hours ah DB la irunthu edukkum

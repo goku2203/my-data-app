@@ -1,0 +1,17 @@
+.git
+.github
+__pycache__
+*.pyc
+*.session
+*.session-journal
+TelegramBot.txt
+restart_flag.json
+.env
+README.md
+.env.*
+.venv
+tests
+*.session*
+TelegramBot.txt*
+.ruff_cache
+.pytest_cache

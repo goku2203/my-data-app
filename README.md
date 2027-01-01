@@ -1,3 +1,5 @@
+**[Render Free deployment and upgrade guide](RENDER.md)**
+
 <div align="center">
 
 <img src="https://capsule-render.vercel.app/api?type=waving&height=240&color=0:0f2027,50:203a43,100:2c5364&text=Goku%20Stark%20Auto%20Filter%20Bot&fontSize=56&fontColor=ffffff&fontAlign=50&fontAlignY=40&animation=fadeIn&desc=Index%20%E2%80%A2%20Search%20%E2%80%A2%20Verify%20%E2%80%A2%20Autopost&descSize=22&descAlign=50&descAlignY=64" alt="Goku Stark Auto Filter Bot" width="100%" />
@@ -12,7 +14,7 @@
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/Python-3.10-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python" />
+  <img src="https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python" />
   <img src="https://img.shields.io/badge/Pyrofork-2.3-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Pyrofork" />
   <img src="https://img.shields.io/badge/MongoDB-Database-47A248?style=for-the-badge&logo=mongodb&logoColor=white" alt="MongoDB" />
   <img src="https://img.shields.io/badge/Render-Deploy-46E3B7?style=for-the-badge&logo=render&logoColor=white" alt="Render" />
@@ -45,7 +47,7 @@
 | 📊 **Live Status** | `/stats` dashboard: uptime, users, groups, files, DB usage, CPU and RAM |
 | 🗑️ **Auto Delete** | Sent files are removed after a set time |
 | 💎 **Premium Menu** | Plans and payment flow inside the bot |
-| 🔁 **Always Online** | Built-in web server, keep-alive ping and a midnight (IST) auto restart |
+| **Render Free** | Readiness endpoint, optional health checks and restart recovery for file deletions |
 
 ---
 
@@ -84,7 +86,7 @@ User sends a name / opens a link
 - 🔔 **New file alerts** – separate channels for movies, anime, requests and cam prints
 - 📊 **New `/stats` dashboard** – refresh button, auto-closes after 10 minutes
 - 🧹 **`/cleandb` and `/scanmovie`** – remove cam prints, check HD vs cam files
-- 🔁 **Midnight restart** – restarts at 12:00 AM IST and cleans up the log message
+- **Restart recovery** – verification links and scheduled file deletions use MongoDB
 - 🎨 **README** – redesigned
 
 ---
@@ -102,7 +104,7 @@ my-data-app/
 │   ├── ia_filterdb.py      # Files + search
 │   ├── users_chats_db.py   # Users, chats, bans, settings
 │   ├── channel_db.py       # Index channels
-│   └── connections_mdb.py  # Group connections
+│   └── connection.py       # Shared PyMongo client
 ├── plugins/            # Bot features
 │   ├── commands.py         # /start, file delivery, verify flow
 │   ├── pm_filter.py        # Auto filter
@@ -123,14 +125,14 @@ my-data-app/
 ├── Dockerfile
 ├── render.yaml
 ├── requirements.txt
-└── runtime.txt
+└── RENDER.md
 ```
 
 ---
 
 ## 🔧 Environment Variables
 
-Set these in Render → *Environment* or a local `.env` file. Never commit real keys.
+Set these in Render → *Environment* or export them in your shell. Docker supports `--env-file .env`. Never commit real keys.
 
 ### Required
 
@@ -143,6 +145,8 @@ Set these in Render → *Environment* or a local `.env` file. Never commit real 
 | `CHANNELS` | Channel IDs to index (space-separated) |
 | `LOG_CHANNEL` | Channel for bot logs |
 
+With verification enabled (default), set `SHORTLINK_URL` and `SHORTLINK_API` and use a public HTTPS base URL. Render supplies this automatically. The verification page now requires a manual Continue click and a return in the same browser. See [RENDER.md](RENDER.md) for limits and upgrade steps.
+
 ### Optional
 
 | Variable | Description |
@@ -150,13 +154,12 @@ Set these in Render → *Environment* or a local `.env` file. Never commit real 
 | `AUTH_CHANNEL` | Force-subscribe channel IDs (used only when none are saved via `/addfsub`) |
 | `REQUEST_FSUB_MODE` | `True` = join-request links, `False` = direct join |
 | `IS_VERIFY`, `VERIFY_EXPIRE`, `VERIFY_LOG_CHANNEL` | Verification system |
-| `SHORTLINK_URL`, `SHORTLINK_API` | Shortlink provider |
 | `TMDB_API_KEY` | Posters for autopost |
 | `UPDATES_CHANNEL` | Where autopost publishes |
 | `MOVIE_DB_CHANNEL`, `ANIME_CHANNEL_ID`, `USER_REQ_DB_CHANNEL`, `CAM_DB_CHANNEL` | Source channels |
 | `ALERT_LOG_CHANNEL_ID`, `MISSING_LOG_CHANNEL` | Alert and missing logs |
 | `FILE_AUTO_DELETE_SECONDS` | Delay before sent files are deleted |
-| `RENDER_URL` | Your Render URL, used for keep-alive |
+| `RENDER_URL` | Your Render URL, optional override for verification and public health checks |
 | `PORT` | Set automatically by Render |
 
 Full list with defaults: [`info.py`](info.py)
@@ -167,17 +170,11 @@ Full list with defaults: [`info.py`](info.py)
 
 ### ☁️ Render (recommended)
 
-1. Fork or clone this repo.
-2. On [Render](https://render.com) create a **New Web Service** from the repo (a `render.yaml` blueprint is included).
-3. Runtime: **Docker**. Health check path: `/health`.
-4. Add the environment variables.
-5. Deploy 🎉
+Follow [RENDER.md](RENDER.md) to update the existing service or launch a new Blueprint. Render Free can sleep after 15 minutes without incoming traffic. Old verification links must be requested again.
 
 ### 🐳 Docker
 
 ```bash
-git clone https://github.com/goku2203/my-data-app
-cd my-data-app
 docker build -t my-data-app .
 docker run -d --env-file .env my-data-app
 ```
@@ -185,13 +182,11 @@ docker run -d --env-file .env my-data-app
 ### 🖥️ VPS / Local
 
 ```bash
-git clone https://github.com/goku2203/my-data-app
-cd my-data-app
 pip3 install -U -r requirements.txt
 python3 bot.py
 ```
 
-> Requires **Python 3.10**.
+> Requires **Python 3.12**.
 
 ---
 

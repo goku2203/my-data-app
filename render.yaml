@@ -1,13 +1,14 @@
+# yaml-language-server: $schema=https://render.com/schema/render.yaml.json
 services:
   - type: web
     name: my-data-app
     runtime: docker
+    dockerfilePath: ./Dockerfile
     plan: free
-    region: singapore          # India-kku nearest (oregon/frankfurt-um use pannalaam)
+    region: singapore
     healthCheckPath: /health
-    autoDeploy: true
+    autoDeployTrigger: commit
     envVars:
-      # --- required (Render dashboard-la value podu) ---
       - key: API_ID
         sync: false
       - key: API_HASH
@@ -18,29 +19,15 @@ services:
         sync: false
       - key: ADMINS
         sync: false
+      - key: LOG_CHANNEL
+        sync: false
       - key: CHANNELS
         sync: false
-      - key: AUTH_CHANNEL
-        sync: false
-      - key: LOG_CHANNEL
+      - key: UPDATES_CHANNEL
         sync: false
       - key: SHORTLINK_URL
         sync: false
       - key: SHORTLINK_API
         sync: false
-      - key: TMDB_API_KEY
-        sync: false
-      # --- unga service URL (https://<name>.onrender.com) - illana Render-oda RENDER_EXTERNAL_URL automatic-aa use aagum ---
-      - key: RENDER_URL
-        sync: false
-      # --- FSub (optional - default values already set) ---
-      - key: REQUEST_FSUB_MODE      # True = "Request to Join" link, False = direct join
-        value: "True"
-      - key: FSUB_DONE_DELETE       # "Joined" small message auto delete (seconds)
-        value: "10"
-      - key: FSUB_PM_TTL
-        value: "600"
-      - key: FSUB_GROUP_TTL
-        value: "180"
-      - key: PYTHONUNBUFFERED
-        value: "1"
+      # Render provides PORT and RENDER_EXTERNAL_URL automatically.
+      # See RENDER.md for optional FSub and TMDB settings.
