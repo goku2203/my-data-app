@@ -4,6 +4,7 @@ import re
 import aiohttp
 import html
 from telegram_media import PHOTO_ERRORS
+from scheduled_deletes import schedule
 from pyrogram import Client, filters
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
 from database.ia_filterdb import unpack_new_file_id
@@ -19,8 +20,7 @@ logger = logging.getLogger(__name__)
 # --- BATCH STORAGE ---
 BATCH_DATA = {}
 BATCH_TASKS = {}
-POST_CAPTIONS = {}
-LAST_POST = {}
+CHANNEL_CONFIRMATION_TTL = 15
 BATCH_DELAY = 10
 POST_LIMIT = asyncio.Semaphore(2)
 
@@ -76,7 +76,13 @@ async def configure_channels(client, message):
                 {"_id": f"post_channels:{client.me.id}"}, {"$set": {route: target}}, upsert=True
             )
             routes[route] = target
-        await message.reply("Saved.\n" + channel_summary(routes))
+        confirmation = await message.reply("Saved.\n" + channel_summary(routes))
+        if target is not None:
+            # Delete only the successful private ID command and its confirmation.
+            await asyncio.gather(
+                schedule(client, message, CHANNEL_CONFIRMATION_TTL),
+                schedule(client, confirmation, CHANNEL_CONFIRMATION_TTL),
+            )
     except PyMongoError:
         logger.exception("Could not access autopost settings")
         await message.reply("Database unavailable. Check /postchannels before retrying.")
@@ -362,11 +368,7 @@ async def post_group(client, files, channel):
     caption += "<b><a href='https://t.me/anime_love8'>ᐅ Super Channel ᐊ</a></b>\n\n"
     caption += "<b><a href='https://t.me/+0TPEBg7YCZM3NDM1'>💘 Anime Single File</a></b>"
     image = await get_tmdb_image(first['name'], year)
-    sent = await publish_post(client, image, caption, channel)
-    POST_CAPTIONS[(channel, sent.id)] = caption
-    if len(POST_CAPTIONS) > 100:
-        POST_CAPTIONS.pop(next(iter(POST_CAPTIONS)))
-    LAST_POST.update(id=sent.id, channel=channel)
+    await publish_post(client, image, caption, channel)
 
 
 async def queue_post(client, message, media):
