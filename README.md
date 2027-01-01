@@ -87,7 +87,9 @@ User sends a name / opens a link
 - 📊 **New `/stats` dashboard** – refresh button, auto-closes after 10 minutes
 - 🧹 **`/cleandb` and `/scanmovie`** – remove cam prints, check HD vs cam files
 - **Restart recovery** – verification links and scheduled file deletions use MongoDB
-- 🎨 **README** – redesigned
+- 🕛 **No forced restart** – the automatic midnight restart is removed; `/restart` still works
+- 🖼️ **Poster fallback** – if Telegram rejects a poster, the post goes out as text
+- 🎨 **README** – commands, variables and structure brought up to date
 
 ---
 
@@ -99,6 +101,9 @@ my-data-app/
 ├── info.py             # All settings (environment variables)
 ├── Script.py           # Bot texts
 ├── utils.py            # Helpers
+├── verification.py     # Single-use, browser-bound verification links
+├── scheduled_deletes.py # Auto-deletes that survive restarts
+├── telegram_media.py   # Text fallback for rejected posters
 ├── verify.html         # Verification page
 ├── database/           # MongoDB layers
 │   ├── ia_filterdb.py      # Files + search
@@ -112,6 +117,9 @@ my-data-app/
 │   ├── new_alert.py        # New file alerts
 │   ├── db_listener.py      # Live saving of new files
 │   ├── index.py            # Channel indexing
+│   ├── index_channels.py   # /addindex, /delindex, /listindex
+│   ├── setphoto.py         # Change the poster of an autopost
+│   ├── system_cmds.py      # /ping, /restart
 │   ├── status.py           # /stats dashboard
 │   ├── admin_commands.py   # /admin, /vstats, /vsettings
 │   ├── group_manager.py    # Groups, ban / unban, users
@@ -122,7 +130,9 @@ my-data-app/
 │   ├── movies_series.py    # /movies, /series
 │   ├── premium.py          # Premium plans
 │   └── ...                 # menu, welcome, broadcast, etc.
+├── tests/              # Unit and integration tests
 ├── Dockerfile
+├── logging.conf
 ├── render.yaml
 ├── requirements.txt
 └── RENDER.md
@@ -142,7 +152,6 @@ Set these in Render → *Environment* or export them in your shell. Docker suppo
 | `BOT_TOKEN` | From [@BotFather](https://t.me/BotFather) |
 | `DATABASE_URI` | MongoDB connection string |
 | `ADMINS` | Admin user IDs (space-separated) |
-| `CHANNELS` | Channel IDs to index (space-separated) |
 | `LOG_CHANNEL` | Channel for bot logs |
 
 With verification enabled (default), set `SHORTLINK_URL` and `SHORTLINK_API` and use a public HTTPS base URL. Render supplies this automatically. The verification page now requires a manual Continue click and a return in the same browser. See [RENDER.md](RENDER.md) for limits and upgrade steps.
@@ -151,6 +160,13 @@ With verification enabled (default), set `SHORTLINK_URL` and `SHORTLINK_API` and
 
 | Variable | Description |
 |---|---|
+| `CHANNELS` | Channel IDs to index (space-separated) |
+| `DATABASE_NAME`, `COLLECTION_NAME` | Defaults: `Cluster0`, `mn_files` |
+| `BOT_USERNAME`, `SUPPORT_CHAT` | Your bot username and support link |
+| `KEEP_ALIVE` | Self health check, default `True` |
+| `VERIFY_MIN_SECONDS` | Minimum seconds before a verification return, default 15 |
+| `PROTECT_CONTENT` | Block forwarding of sent files, default `False` |
+| `FILE_CHANNELS` | File source channels |
 | `AUTH_CHANNEL` | Force-subscribe channel IDs (used only when none are saved via `/addfsub`) |
 | `REQUEST_FSUB_MODE` | `True` = join-request links, `False` = direct join |
 | `IS_VERIFY`, `VERIFY_EXPIRE`, `VERIFY_LOG_CHANNEL` | Verification system |
@@ -162,7 +178,9 @@ With verification enabled (default), set `SHORTLINK_URL` and `SHORTLINK_API` and
 | `RENDER_URL` | Your Render URL, optional override for verification and public health checks |
 | `PORT` | Set automatically by Render |
 
-Full list with defaults: [`info.py`](info.py)
+> Channel IDs, `BOT_USERNAME` and `SUPPORT_CHAT` have built-in defaults in `info.py`. Set your own values if you fork this project.
+
+Most defaults are in [`info.py`](info.py). See [RENDER.md](RENDER.md) for the rest.
 
 ---
 
@@ -176,7 +194,7 @@ Follow [RENDER.md](RENDER.md) to update the existing service or launch a new Blu
 
 ```bash
 docker build -t my-data-app .
-docker run -d --env-file .env my-data-app
+docker run -d --env-file .env -e PORT=10000 -p 10000:10000 my-data-app
 ```
 
 ### 🖥️ VPS / Local
@@ -186,7 +204,13 @@ pip3 install -U -r requirements.txt
 python3 bot.py
 ```
 
-> Requires **Python 3.12**.
+> Requires **Python 3.12**. Export the environment variables before starting.
+
+### 🧪 Tests
+
+```bash
+python -m unittest discover -s tests -v
+```
 
 ---
 
@@ -200,6 +224,12 @@ python3 bot.py
 | `/movies`, `/series` | Recently added items |
 | `/plan` | Premium plans |
 
+### 👥 Group admins
+
+| Command | Description |
+|---|---|
+| `/set_template <template>` | Set the group's template (bot admins can also use it in PM) |
+
 ### 👑 Admins
 
 | Command | Description |
@@ -209,11 +239,16 @@ python3 bot.py
 | `/autopost` | Turn autopost ON / OFF |
 | `/vsettings`, `/vstats` | Verify settings and stats |
 | `/settings` | Auto-filter settings |
-| `/deletefiles`, `/cleandb`, `/scanmovie` | File management |
+| `/deletefiles` (`/d`), `/cleandb` (`/c`), `/scanmovie` (`/s`) | File management |
+| `/delete` | Reply to a file to remove it from the database |
+| `/addindex`, `/delindex`, `/listindex` | Autopost source channels |
+| `/setskip` | Set the skip number for indexing |
+| `/setphoto` (`/set`) | Change an autopost poster |
+| `/clear_join_users` | Clear stored join requests |
 | `/addfsub`, `/delfsub`, `/listfsub`, `/fsubrefresh` | Force-subscribe channels and links |
 | `/broadcast` | Message all users |
 | `/ban`, `/unban`, `/enable`, `/disable`, `/leave` | User and chat control |
-| `/ping`, `/usage`, `/restart` | System tools |
+| `/ping`, `/logs`, `/restart` | System tools |
 
 ---
 
