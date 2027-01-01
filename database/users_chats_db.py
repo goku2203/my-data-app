@@ -1,12 +1,11 @@
-import motor.motor_asyncio
+from database.connection import database
 import datetime
-from info import DATABASE_NAME, DATABASE_URI, IMDB, IMDB_TEMPLATE, MELCOW_NEW_USERS, P_TTI_SHOW_OFF, SINGLE_BUTTON, SPELL_CHECK_REPLY, PROTECT_CONTENT
+from info import IMDB, IMDB_TEMPLATE, MELCOW_NEW_USERS, P_TTI_SHOW_OFF, SINGLE_BUTTON, SPELL_CHECK_REPLY, PROTECT_CONTENT
 
 class Database:
     
-    def __init__(self, uri, database_name):
-        self._client = motor.motor_asyncio.AsyncIOMotorClient(uri, serverSelectionTimeoutMS=15000, connectTimeoutMS=15000)
-        self.db = self._client[database_name]
+    def __init__(self):
+        self.db = database
         self.col = self.db.users
         self.grp = self.db.groups
         self.config = self.db.config
@@ -70,7 +69,7 @@ class Database:
         return user.get('ban_status', default)
 
     async def get_all_users(self):
-        return self.col.find({})
+        return self.col.find({'id': {'$type': 'number'}})
         
     async def delete_user(self, user_id):
         await self.col.delete_many({'id': int(user_id)})
@@ -120,7 +119,7 @@ class Database:
         }
         chat = await self.grp.find_one({'id':int(id)})
         if chat:
-            return chat.get('settings', default)
+            return {**default, **(chat.get('settings') or {})}
         return default
         
     async def disable_chat(self, chat, reason="No Reason"):
@@ -274,4 +273,4 @@ class Database:
 
 # ==========================================
 # Ithu file kadeisila thaan varanum
-db = Database(DATABASE_URI, DATABASE_NAME)
+db = Database()

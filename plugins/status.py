@@ -5,7 +5,7 @@ from datetime import datetime, timezone, timedelta
 from pyrogram import Client, filters, enums, raw
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from database.users_chats_db import db
-from database.ia_filterdb import Media
+from database.ia_filterdb import media_collection
 from info import ADMINS, BOT_START_TIME
 from utils import get_size
 
@@ -75,7 +75,7 @@ async def get_status_text(client, user_mention):
 
     total_users = await db.total_users_count()
     total_chats = await db.total_chat_count()
-    total_files = await Media.collection.count_documents({})
+    total_files = await media_collection.count_documents({})
     monthly_verified = await _monthly_verified()
 
     monsize = await db.get_db_size()

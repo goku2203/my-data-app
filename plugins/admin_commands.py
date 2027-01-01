@@ -1,6 +1,6 @@
 import asyncio
 from database.users_chats_db import db 
-from database.ia_filterdb import Media 
+from database.ia_filterdb import media_collection
 from pyrogram import Client, filters, enums 
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
 from info import ADMINS
@@ -91,14 +91,14 @@ async def verify_stats_command(bot: Client, message: Message):
     # User stats calculate pandrom
     total_users = await db.total_users_count()
     blocked_users = await db.col.count_documents({'ban_status.is_banned': True})
-    active_users = await db.col.count_documents({'ban_status.is_banned': {'$ne': True}})
+    active_users = await db.col.count_documents({'id': {'$type': 'number'}, 'ban_status.is_banned': {'$ne': True}})
     
     # Deleted users count edukkurom
     del_doc = await db.config.find_one({"_id": "deleted_users_count"})
     deleted_users = del_doc.get("count", 0) if del_doc else 0
     
     # Total Files count edukkurom
-    total_files = await Media.collection.count_documents({})
+    total_files = await media_collection.count_documents({})
     
     stats_text = (
         "<blockquote><b>📊 BOT & VERIFICATION STATS</b></blockquote>\n\n"

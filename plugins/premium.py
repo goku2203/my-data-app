@@ -1,6 +1,7 @@
 import logging
 from pyrogram import Client, filters
-from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, InputMediaPhoto
+from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
+from telegram_media import edit_menu
 
 logger = logging.getLogger(__name__)
 
@@ -36,8 +37,4 @@ async def premium_callback_handler(client: Client, query: CallbackQuery):
         ]
     ]
     
-    await query.message.edit_media(
-        media=InputMediaPhoto(media=plan_image, caption=caption),
-        reply_markup=InlineKeyboardMarkup(buttons)
-    )
-    return await query.answer()
+    return await edit_menu(query, plan_image, caption, InlineKeyboardMarkup(buttons))

@@ -2,7 +2,7 @@ import logging
 import asyncio
 import re
 import os
-from database.ia_filterdb import Media
+from database.ia_filterdb import media_collection
 from pyrogram import Client, filters, enums
 from pyrogram.types import Message, InlineKeyboardButton, InlineKeyboardMarkup, CallbackQuery
 from info import ADMINS
@@ -42,11 +42,11 @@ async def deletemultiplefiles(bot: Client, message: Message):
     
     try:
         keyword = message.text.split(" ", 1)[1].strip()
-        if not keyword:
+        if not make_safe_regex(keyword) or len(keyword.encode()) > 52:
             raise IndexError
     except IndexError:
         msg = await message.reply_text(
-            f"<b>Hey {message.from_user.mention}, give me a keyword along with the command to delete files.</b>\n"
+            f"<b>Hey {message.from_user.mention}, give me a title of up to 52 bytes to delete files.</b>\n"
             "Usage: `/deletefiles <keyword>`\nExample: `/deletefiles master`",
             parse_mode=enums.ParseMode.HTML
         )
@@ -64,7 +64,7 @@ async def deletemultiplefiles(bot: Client, message: Message):
     cam_check_regex = re.compile(cam_pattern_str, flags=re.IGNORECASE)
     
     # FIX: Fetching documents by checking BOTH file_name and caption
-    cursor = Media.collection.find({'$or': [{'file_name': regex}, {'caption': regex}]})
+    cursor = media_collection.find({'$or': [{'file_name': regex}, {'caption': regex}]})
     hd_count = 0
     cam_count = 0
     
@@ -106,11 +106,12 @@ async def deletemultiplefiles(bot: Client, message: Message):
     
     asyncio.create_task(auto_delete_helper(msg, message, 30))
 
-@Client.on_callback_query(filters.regex(r'^deltype#'), group=-1)
+@Client.on_callback_query(filters.regex(r'^deltype#') & filters.user(ADMINS), group=-1)
 async def confirm_and_delete_files_by_keyword(bot: Client, query: CallbackQuery):
-    await query.answer("Deleting process started...", show_alert=False)
-    
     _, del_type, keyword = query.data.split("#", 2)
+    if del_type not in {"all", "cam", "hd"} or not make_safe_regex(keyword):
+        return await query.answer("Invalid deletion request", show_alert=True)
+    await query.answer("Deleting process started...", show_alert=False)
     
     flexible_keyword = make_safe_regex(keyword)
     raw_pattern = r'(\b|[\.\+\-_\[\]\(\)])' + flexible_keyword + r'(\b|[\.\+\-_\[\]\(\)])'
@@ -142,7 +143,7 @@ async def confirm_and_delete_files_by_keyword(bot: Client, query: CallbackQuery)
             ]
         }
 
-    initial_count = await Media.count_documents(filter_query)
+    initial_count = await media_collection.count_documents(filter_query)
     
     if initial_count == 0:
         return await query.message.edit_text("😔 No files found to delete.", reply_markup=None)
@@ -151,12 +152,12 @@ async def confirm_and_delete_files_by_keyword(bot: Client, query: CallbackQuery)
     
     deleted_count = 0
     while True:
-        documents_to_delete = await Media.collection.find(filter_query, {"_id": 1}).limit(BATCH_SIZE).to_list(length=BATCH_SIZE)
+        documents_to_delete = await media_collection.find(filter_query, {"_id": 1}).limit(BATCH_SIZE).to_list(length=BATCH_SIZE)
         if not documents_to_delete:
             break
         
         ids_to_delete = [doc["_id"] for doc in documents_to_delete]
-        batch_result = await Media.collection.delete_many({"_id": {"$in": ids_to_delete}})
+        batch_result = await media_collection.delete_many({"_id": {"$in": ids_to_delete}})
         
         deleted_in_batch = batch_result.deleted_count
         deleted_count += deleted_in_batch
@@ -193,7 +194,9 @@ async def direct_scan_movie(bot: Client, message: Message):
         return
     
     movie_name = message.text.split(" ", 1)[1].strip()
-    safe_name = movie_name[:40].strip()
+    if not make_safe_regex(movie_name) or len(movie_name.encode()) > 52:
+        return await message.reply("Use a title of up to 52 bytes.")
+    safe_name = movie_name
     
     status_msg = await message.reply("🔍 <i>Scanning database for prints... Please wait.</i>")
     
@@ -227,11 +230,11 @@ async def direct_scan_movie(bot: Client, message: Message):
         ]
     }
 
-    cam_count = await Media.count_documents(cam_query)
-    hd_count = await Media.count_documents(hd_query)
+    cam_count = await media_collection.count_documents(cam_query)
+    hd_count = await media_collection.count_documents(hd_query)
 
     if hd_count > 0 and cam_count > 0:
-        cam_files_cursor = Media.collection.find(cam_query).limit(15)
+        cam_files_cursor = media_collection.find(cam_query).limit(15)
         cam_filenames = []
         count = 1
         
@@ -322,9 +325,11 @@ async def direct_scan_movie(bot: Client, message: Message):
         await status_msg.edit_text(text, parse_mode=enums.ParseMode.HTML)
         asyncio.create_task(auto_delete_helper(status_msg, message, 30))
 
-@Client.on_callback_query(filters.regex(r'^delmoviecam#'), group=-1)
+@Client.on_callback_query(filters.regex(r'^delmoviecam#') & filters.user(ADMINS), group=-1)
 async def delete_specific_cam(bot: Client, query: CallbackQuery):
-    movie_name = query.data.split("#")[1]
+    movie_name = query.data.split("#", 1)[1]
+    if not make_safe_regex(movie_name):
+        return await query.answer("Invalid title", show_alert=True)
     await query.answer("⏳ Wiping Cam Prints... Please wait!", show_alert=True)
 
     flexible_pattern = make_safe_regex(movie_name)
@@ -332,7 +337,7 @@ async def delete_specific_cam(bot: Client, query: CallbackQuery):
     regex = re.compile(raw_pattern, flags=re.IGNORECASE)
     
     cam_words = ["camrip", "hdcam", "predvd", "predvdrip", "prehd", "tsrip", "hdts", "hqcam", "hcrip", "theater print", "cam", "dvdscr", "scr"]
-    cam_pattern = "|".join(cam_words)
+    cam_pattern = r'\b(' + '|'.join(cam_words) + r')\b'
     cam_regex = re.compile(cam_pattern, flags=re.IGNORECASE)
 
     movie_query = {'$or': [{'file_name': regex}, {'caption': regex}]}
@@ -344,7 +349,7 @@ async def delete_specific_cam(bot: Client, query: CallbackQuery):
         ]
     }
 
-    deleted_result = await Media.collection.delete_many(cam_query)
+    deleted_result = await media_collection.delete_many(cam_query)
     
     success_text = (
         f"<b>✅ WIPE COMPLETE</b>\n"

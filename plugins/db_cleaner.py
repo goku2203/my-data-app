@@ -3,7 +3,7 @@ import io
 import asyncio
 from pyrogram import Client, filters
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
-from database.ia_filterdb import Media
+from database.ia_filterdb import media_collection
 from info import ADMINS, LOG_CHANNEL
 
 # Temp memory to store IDs waiting for confirmation
@@ -55,7 +55,7 @@ async def clean_db(client, message):
     movies_data = {}
     
     # Database scan
-    cursor = Media.collection.find({})
+    cursor = media_collection.find({})
     async for file in cursor:
         file_name = file.get("file_name", "")
         caption = file.get("caption", "")
@@ -162,7 +162,7 @@ async def clean_db(client, message):
         await msg.edit(report, reply_markup=reply_markup)
 
 
-@Client.on_callback_query(filters.regex(r"^(confirm_delete_predvd|cancel_delete)$"))
+@Client.on_callback_query(filters.regex(r"^(confirm_delete_predvd|cancel_delete)$") & filters.user(ADMINS))
 async def confirm_delete_cb(client, query):
     if query.data == "cancel_delete":
         if query.from_user.id in TEMP_DELETE_DATA:
@@ -191,7 +191,7 @@ async def confirm_delete_cb(client, query):
         
         # Fast & Safe Bulk Deletion
         try:
-            result = await Media.collection.delete_many({"_id": {"$in": delete_ids}})
+            result = await media_collection.delete_many({"_id": {"$in": delete_ids}})
             deleted_count = result.deleted_count
             success_text = f"**✅ Cleanup Success!**\n\nTotally **{deleted_count}** replaceable PreDVD files safely deleted from the database.\n*(Pending upgrades were kept safe)*"
             

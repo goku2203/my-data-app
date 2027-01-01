@@ -56,11 +56,11 @@ async def set_post_photo(client, message):
         caption = POST_CAPTIONS.get(post_id)
         if not caption:
             old = await client.get_messages(UPDATES_CHANNEL, post_id)
-            if not old or not old.caption:
+            if not old or not (old.caption or old.text):
                 msg = await message.reply("⚠️ Post not found.")
                 asyncio.create_task(auto_delete_helper(msg, message, 15, replied_photo))
                 return
-            caption = old.caption.html
+            caption = (old.caption or old.text).html
         
         await client.edit_message_media(
             chat_id=UPDATES_CHANNEL,

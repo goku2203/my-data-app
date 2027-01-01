@@ -1,14 +1,12 @@
-from motor.motor_asyncio import AsyncIOMotorClient
-from info import DATABASE_URI, DATABASE_NAME
+from database.connection import database
 
-client = AsyncIOMotorClient(DATABASE_URI, serverSelectionTimeoutMS=15000, connectTimeoutMS=15000)
-db = client[DATABASE_NAME]
-channel_col = db['auto_index_channels']
+channel_col = database['auto_index_channels']
+
+async def is_index_channel(chat_id):
+    return await channel_col.find_one({'chat_id': int(chat_id)}, {'_id': 1}) is not None
 
 async def add_index_channel(chat_id):
-    # Database la channel id add pandrathu
-    if not await channel_col.find_one({'chat_id': int(chat_id)}):
-        await channel_col.insert_one({'chat_id': int(chat_id)})
+    await channel_col.update_one({'chat_id': int(chat_id)}, {'$setOnInsert': {'chat_id': int(chat_id)}}, upsert=True)
 
 async def del_index_channel(chat_id):
     # Database la irunthu channel id remove pandrathu

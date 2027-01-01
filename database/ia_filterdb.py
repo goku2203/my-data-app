@@ -1,86 +1,63 @@
-import logging
 from struct import pack
 import re
 import base64
 from pyrogram.file_id import FileId
 from pymongo.errors import DuplicateKeyError
-from umongo import Instance, Document, fields
-from motor.motor_asyncio import AsyncIOMotorClient
-from marshmallow.exceptions import ValidationError
-from info import DATABASE_URI, DATABASE_NAME, COLLECTION_NAME, USE_CAPTION_FILTER
+from dataclasses import dataclass
+from database.connection import database
+from info import COLLECTION_NAME, USE_CAPTION_FILTER
 from collections import defaultdict
 
-logger = logging.getLogger(__name__)
-logger.setLevel(logging.INFO)
+media_collection = database[COLLECTION_NAME]
 
-client = AsyncIOMotorClient(DATABASE_URI, serverSelectionTimeoutMS=15000, connectTimeoutMS=15000)
-db = client[DATABASE_NAME]
-instance = Instance.from_db(db)
 
-@instance.register
-class Media(Document):
-    file_id = fields.StrField(attribute='_id')
-    file_ref = fields.StrField(allow_none=True)
-    file_name = fields.StrField(required=True)
-    file_size = fields.IntField(required=True)
-    file_type = fields.StrField(allow_none=True)
-    mime_type = fields.StrField(allow_none=True)
-    caption = fields.StrField(allow_none=True)
+@dataclass(slots=True)
+class Media:
+    file_id: str
+    file_name: str
+    file_size: int
+    file_ref: str | None = None
+    file_type: str | None = None
+    mime_type: str | None = None
+    caption: str | None = None
 
-    class Meta:
-        indexes = ('$file_name', )
-        collection_name = COLLECTION_NAME
+    @classmethod
+    def from_doc(cls, doc):
+        return cls(doc['_id'], doc.get('file_name') or 'Unknown File',
+                   doc.get('file_size') or 0, doc.get('file_ref'), doc.get('file_type'),
+                   doc.get('mime_type'), doc.get('caption'))
+
 
 async def save_file(media):
-    """Save file in database"""
-    # TODO: Find better way to get same file_id for same media to avoid duplicates
+    """Preserve the existing Mongo document layout and indexing result codes."""
     file_id, file_ref = unpack_new_file_id(media.file_id)
-    file_name = re.sub(r"(_|\-|\.|\+)", " ", str(media.file_name))
-    # Fix: Handle Pyrogram string caption error safely
-    cap_text = getattr(media, "caption", None)
-    if cap_text and hasattr(cap_text, "html"):
-        cap_text = cap_text.html
-    elif cap_text:
-        cap_text = str(cap_text)
-
-    try:
-        file = Media(
-            file_id=file_id,
-            file_ref=file_ref,
-            file_name=file_name,
-            file_size=media.file_size,
-            file_type=media.file_type,
-            mime_type=media.mime_type,
-            caption=cap_text,
-        )
-    except ValidationError:
-        logger.exception('Error occurred while saving file in database')
+    caption = getattr(media, "caption", None)
+    if caption:
+        caption = getattr(caption, 'html', str(caption))
+    filename = media.file_name or caption or "Unknown File"
+    if media.file_size is None:
         return False, 2
-    else:
-        try:
-            await file.commit()
-        except DuplicateKeyError:
-            logger.warning(
-                f'{getattr(media, "file_name", "NO_FILE")} is already saved in database'
-            )
-            # If file already exists, update both caption and file_ref so lookup works perfectly
-            update_data = {}
-            if cap_text:
-                update_data['caption'] = cap_text
-            if file_ref:
-                update_data['file_ref'] = file_ref
-            if update_data:
-                await Media.collection.update_one({'_id': file_id}, {'$set': update_data})
-            return False, 0
-        else:
-            logger.info(f'{getattr(media, "file_name", "NO_FILE")} is saved to database')
-            return True, 1
+    doc = {
+        '_id': file_id, 'file_ref': file_ref,
+        'file_name': re.sub(r"[_+.-]", " ", filename),
+        'file_size': int(media.file_size), 'file_type': media.file_type,
+        'mime_type': getattr(media, 'mime_type', None), 'caption': caption,
+    }
+    try:
+        await media_collection.insert_one(doc)
+    except DuplicateKeyError:
+        changes = {key: doc[key] for key in ('caption', 'file_ref') if doc[key]}
+        if changes:
+            await media_collection.update_one({'_id': file_id}, {'$set': changes})
+        return False, 0
+    return True, 1
+
 
 async def get_search_results(query, file_type=None, max_results=10, offset=0, filter=False):
-    """3-Level Powerful Search Engine"""
+    """Try keywords, then fuzzy spelling, then spelling without the year."""
     query = query.strip()
-    
-    # 1. Thevai illatha junk words-a thookiduvom (Updated list)
+    if not query or offset < 0 or max_results < 1:
+        return [], '', 0
     junk_words = r"\b(movie|movies|download|tamil|telugu|malayalam|hindi|english|dubbed|hd|hq|1080p|720p|480p|4k|print|full|file|link|send|give|please|plz|bro|pro|sir|update)\b"
     clean_query = re.sub(junk_words, "", query, flags=re.IGNORECASE).strip()
     
@@ -92,75 +69,35 @@ async def get_search_results(query, file_type=None, max_results=10, offset=0, fi
         clean_query = query
 
     keywords = clean_query.split()
-    if not keywords:
-        raw_pattern = '.'
+
+    def fuzzy(word):
+        word = re.sub(r'(.)\1+', r'\1', word)
+        return re.sub('[aeiouAEIOU]', '.', re.escape(word))
+
+    patterns = [[re.escape(word) for word in keywords], [fuzzy(word) for word in keywords]]
+    no_year = [fuzzy(word) for word in keywords if not re.fullmatch(r'\d{4}', word)]
+    if no_year:
+        patterns.append(no_year)
+
+    for words in dict.fromkeys(map(tuple, patterns)):
+        # Anchor the lookaheads so Mongo does not repeat them at every position.
+        regex = re.compile('^' + ''.join(f'(?=.*{word})' for word in words), re.I | re.S)
+        criteria = {'file_name': regex}
+        if USE_CAPTION_FILTER:
+            criteria = {'$or': [criteria, {'caption': regex}]}
+        if file_type:
+            criteria['file_type'] = file_type
+        total = await media_collection.count_documents(criteria)
+        if total:
+            break
     else:
-        raw_pattern = "".join([f"(?=.*{re.escape(word)})" for word in keywords])
-        
-    try:
-        regex = re.compile(raw_pattern, flags=re.IGNORECASE)
-    except:
         return [], '', 0
 
-    # FIX: Unga idea padi epavume Filename & Caption check aaganum
-    filter_db = {'$or': [{'file_name': regex}, {'caption': regex}]}
-    
-    if file_type:
-        filter_db['file_type'] = file_type
+    cursor = media_collection.find(criteria).sort([('file_size', 1), ('_id', 1)])
+    docs = await cursor.skip(offset).limit(max_results).to_list(length=max_results)
+    following = offset + max_results
+    return [Media.from_doc(doc) for doc in docs], following if following < total else '', total
 
-    # LEVEL 1: Normal Exact Search
-    total_results = await Media.count_documents(filter_db)
-
-    # LEVEL 2: FUZZY SEARCH (For Spelling Mistakes like 'mester', 'masterr')
-    if total_results == 0:
-        fuzzy_keywords = []
-        for word in keywords:
-            word = re.escape(word) # Special characters error varaama thadukka
-            word = re.sub(r'(.)\1+', r'\1', word) # Double letters ah single aakura (masterr -> master)
-            word = re.sub(r'[aeiouAEIOU]', '.', word) # Vowels ah dot aakura (mester -> m.st.r)
-            fuzzy_keywords.append(word)
-            
-        fuzzy_pattern = "".join([f"(?=.*{word})" for word in fuzzy_keywords])
-        try:
-            regex = re.compile(fuzzy_pattern, flags=re.IGNORECASE)
-            filter_db = {'$or': [{'file_name': regex}, {'caption': regex}]}
-            if file_type: filter_db['file_type'] = file_type
-            total_results = await Media.count_documents(filter_db)
-        except:
-            pass
-
-    # LEVEL 3: YEAR IGNORE SEARCH (For 'Master 2022' when DB has 'Master')
-    if total_results == 0:
-        no_num_query = re.sub(r'\b\d{4}\b', '', clean_query).strip() # 4 digit years ah remove pandrom
-        no_num_keywords = no_num_query.split()
-        if no_num_keywords and no_num_keywords != keywords:
-            fn_keywords = []
-            for word in no_num_keywords:
-                word = re.escape(word)
-                word = re.sub(r'(.)\1+', r'\1', word)
-                word = re.sub(r'[aeiouAEIOU]', '.', word)
-                fn_keywords.append(word)
-                
-            raw_pattern_2 = "".join([f"(?=.*{word})" for word in fn_keywords])
-            try:
-                regex = re.compile(raw_pattern_2, flags=re.IGNORECASE)
-                filter_db = {'$or': [{'file_name': regex}, {'caption': regex}]}
-                if file_type: filter_db['file_type'] = file_type
-                total_results = await Media.count_documents(filter_db)
-            except:
-                pass
-
-    next_offset = offset + max_results
-    if next_offset >= total_results:
-        next_offset = ''
-
-    cursor = Media.find(filter_db)
-    # File size (Low MB to High GB) vachu database-laye sort pandrom
-    cursor.sort('file_size', 1)
-    cursor.skip(offset).limit(max_results)
-    files = await cursor.to_list(length=max_results)
-
-    return files, next_offset, total_results
 
 def extract_lookup_candidates(query: str):
     candidates = []
@@ -173,6 +110,8 @@ def extract_lookup_candidates(query: str):
             candidates.append(val)
 
     add(query)
+    if re.match(r"^filep?\d*_", query):
+        add(query.split("_", 1)[1])
 
     for sep in ['#', '-']:
         if sep in query:
@@ -191,6 +130,8 @@ def extract_lookup_candidates(query: str):
         dec = base64.urlsafe_b64decode(b64_pad).decode('utf-8', errors='ignore').strip()
         if dec and dec.isprintable() and dec != query:
             add(dec)
+            if re.match(r"^filep?\d*_", dec):
+                add(dec.split("_", 1)[1])
             if '_' in dec:
                 for p in reversed(dec.split('_')):
                     add(p)
@@ -205,35 +146,21 @@ def extract_lookup_candidates(query: str):
         valid.insert(0, query)
     return valid
 
-# ✅ INTHA COMPLETE CORRECTED CODE-AH REPLACE PANNU:
 async def get_file_details(query):
     candidates = extract_lookup_candidates(str(query))
-    
-    # 1. SUPER FAST DIRECT INDEX LOOKUP (Uses MongoDB _id index directly)
-    for cand in candidates:
-        try:
-            doc = await Media.collection.find_one({'_id': cand})
-            if doc:
-                try:
-                    return [Media.build_from_mongo(doc)]
-                except Exception:
-                    return [doc]
-        except Exception:
-            pass
-
-    # 2. Fallback lookup if searched by file_ref
-    for cand in candidates:
-        try:
-            doc = await Media.collection.find_one({'file_ref': cand})
-            if doc:
-                try:
-                    return [Media.build_from_mongo(doc)]
-                except Exception:
-                    return [doc]
-        except Exception:
-            pass
-
+    # Keep the original priority while avoiding repeated scans for legacy references.
+    for field in ('_id', 'file_ref'):
+        docs = media_collection.find({field: {'$in': candidates}})
+        found = {}
+        async for doc in docs:
+            found.setdefault(doc[field], doc)
+            if doc[field] == candidates[0]:
+                break
+        for key in candidates:
+            if key in found:
+                return [Media.from_doc(found[key])]
     return []
+
 
 def encode_file_id(s: bytes) -> str:
     r = b""
@@ -267,11 +194,11 @@ def unpack_new_file_id(new_file_id):
     return file_id, file_ref
 
 async def get_movie_list(limit=20):
-    cursor = Media.find().sort("$natural", -1).limit(100)
+    cursor = media_collection.find({}, {"file_name": 1}).sort("$natural", -1).limit(100)
     files = await cursor.to_list(length=100)
     results = []
     for file in files:
-        name = getattr(file, "file_name", "")
+        name = file.get("file_name") or ""
         if not re.search(r"(s\d{1,2}|season\s*\d+).*?(e\d{1,2}|episode\s*\d+)", name, re.I):
             results.append(name)
         if len(results) >= limit:
@@ -279,11 +206,11 @@ async def get_movie_list(limit=20):
     return results
 
 async def get_series_grouped(limit=30):
-    cursor = Media.find().sort("$natural", -1).limit(150)
+    cursor = media_collection.find({}, {"file_name": 1}).sort("$natural", -1).limit(150)
     files = await cursor.to_list(length=150)
     grouped = defaultdict(list)
     for file in files:
-        name = getattr(file, "file_name", "")
+        name = file.get("file_name") or ""
         match = re.search(r"(.*?)(?:S\d{1,2}|Season\s*\d+).*?(?:E|Ep|Episode)?(\d{1,2})", name, re.I)
         if match:
             title = match.group(1).strip().title()

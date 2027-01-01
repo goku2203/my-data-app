@@ -6,7 +6,7 @@ from pyrogram.errors import FloodWait, MessageNotModified
 from pyrogram.errors.exceptions.bad_request_400 import ChannelInvalid, ChatAdminRequired, UsernameInvalid, UsernameNotModified
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from info import ADMINS, LOG_CHANNEL, CHANNELS, UPDATES_CHANNEL, PICS
-from database.ia_filterdb import save_file, Media, unpack_new_file_id, get_search_results
+from database.ia_filterdb import save_file, unpack_new_file_id, get_search_results
 from utils import temp, get_size
 from database.users_chats_db import db
 
@@ -24,7 +24,7 @@ def get_clean_name(name):
 # 👇👇 MANUAL INDEXING CODE (Optimized for No Lag) 👇👇
 # ====================================================
 
-@Client.on_callback_query(filters.regex(r'^index'), group=-1)
+@Client.on_callback_query(filters.regex(r'^index') & filters.user(ADMINS), group=-1)
 async def index_files(bot, query):
     if query.data.startswith('index_cancel'):
         temp.CANCEL = True
@@ -63,10 +63,10 @@ async def index_files(bot, query):
     asyncio.create_task(index_files_to_db(int(lst_msg_id), chat, msg, bot))
 
 
-@Client.on_message((filters.forwarded | (filters.regex("^(https://)?(t\.me/|telegram\.me/|telegram\.dog/)(c/)?(\d+|[a-zA-Z_0-9]+)/(\d+)$")) & filters.text ) & filters.private & filters.incoming)
+@Client.on_message((filters.forwarded | (filters.regex(r"^(https://)?(t\.me/|telegram\.me/|telegram\.dog/)(c/)?(\d+|[a-zA-Z_0-9]+)/(\d+)$")) & filters.text ) & filters.private & filters.incoming)
 async def send_for_index(bot, message):
     if message.text:
-        regex = re.compile("^(https://)?(t\.me/|telegram\.me/|telegram\.dog/)(c/)?(\d+|[a-zA-Z_0-9]+)/(\d+)$")
+        regex = re.compile(r"^(https://)?(t\.me/|telegram\.me/|telegram\.dog/)(c/)?(\d+|[a-zA-Z_0-9]+)/(\d+)$")
         match = regex.match(message.text)
         if not match:
             return await message.reply('Invalid link')
@@ -74,7 +74,7 @@ async def send_for_index(bot, message):
         last_msg_id = int(match.group(5))
         if chat_id.isnumeric():
             chat_id  = int(("-100" + chat_id))
-    elif message.forward_from_chat.type == enums.ChatType.CHANNEL:
+    elif message.forward_from_chat and message.forward_from_chat.type == enums.ChatType.CHANNEL:
         last_msg_id = message.forward_from_message_id
         chat_id = message.forward_from_chat.username or message.forward_from_chat.id
     else:

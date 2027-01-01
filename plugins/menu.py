@@ -1,9 +1,10 @@
 import logging
 import random
 from pyrogram import Client, filters, enums
-from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, InputMediaPhoto
+from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
 from Script import script
-from info import PICS, ADMINS
+from info import PICS
+from telegram_media import edit_menu
 from utils import temp
 
 logger = logging.getLogger(__name__)
@@ -41,14 +42,7 @@ async def menu_callbacks_handler(client: Client, query: CallbackQuery):
         except:
             txt = script.START_TXT.format(query.from_user.mention)
             
-        await query.message.edit_media(
-            media=InputMediaPhoto(
-                media=random.choice(PICS),
-                caption=txt
-            ),
-            reply_markup=reply_markup
-        )
-        return await query.answer()
+        return await edit_menu(query, random.choice(PICS) if PICS else None, txt, reply_markup)
 
     elif data == "help":
         buttons = [
@@ -66,15 +60,7 @@ async def menu_callbacks_handler(client: Client, query: CallbackQuery):
         
         reply_markup = InlineKeyboardMarkup(buttons)
         
-        await query.message.edit_media(
-            media=InputMediaPhoto(
-                media=random.choice(PICS),
-                caption=script.HELP_TXT.format(query.from_user.mention),
-                parse_mode=enums.ParseMode.HTML
-            ),
-            reply_markup=reply_markup
-        )
-        return await query.answer()
+        return await edit_menu(query, random.choice(PICS) if PICS else None, script.HELP_TXT.format(query.from_user.mention), reply_markup)
 
     elif data == "about":
         buttons = [[
@@ -83,13 +69,4 @@ async def menu_callbacks_handler(client: Client, query: CallbackQuery):
         ]]
         reply_markup = InlineKeyboardMarkup(buttons)
         
-        await query.message.edit_media(
-            media=InputMediaPhoto(
-                media=random.choice(PICS),
-                caption=script.ABOUT_TXT.format(temp.B_NAME),
-                parse_mode=enums.ParseMode.HTML
-            ),
-            reply_markup=reply_markup
-        )
-        return await query.answer()
-
+        return await edit_menu(query, random.choice(PICS) if PICS else None, script.ABOUT_TXT.format(temp.B_NAME), reply_markup)

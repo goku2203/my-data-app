@@ -9,13 +9,14 @@ import random
 import ast
 from datetime import datetime
 
-from pyrogram.errors.exceptions.bad_request_400 import MediaEmpty, PhotoInvalidDimensions, WebpageMediaEmpty, ButtonUrlInvalid
+from pyrogram.errors.exceptions.bad_request_400 import ButtonUrlInvalid, MessageEditTimeExpired, MessageIdInvalid, QueryIdInvalid
+from telegram_media import PHOTO_ERRORS
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, InputMediaPhoto
 from pyrogram import Client, filters, enums
 from pyrogram.errors import FloodWait, UserIsBlocked, MessageNotModified, PeerIdInvalid
 
 # --- Missing aana mukkiyamana imports inga add panni irukken ---
-from database.ia_filterdb import Media, get_file_details, get_search_results
+from database.ia_filterdb import media_collection, get_file_details, get_search_results
 from Script import script
 from info import HYPER_MODE, ADMINS, CUSTOM_FILE_CAPTION, IMDB_TEMPLATE, MISSING_LOG_CHANNEL, WAIT_STICKERS
 from utils import get_size, get_poster, temp, get_settings, create_invite_links, clean_filename, build_pre
@@ -74,40 +75,43 @@ async def give_filter(client, message):
 
     await auto_filter(client, message)
 
-@Client.on_callback_query(filters.regex(r"^next"))
+EXPIRED = "Results expired. Please search again."
+
+
+async def answer_page(query, *args, **kwargs):
+    try:
+        await query.answer(*args, **kwargs)
+    except QueryIdInvalid:
+        # Telegram also expires the callback itself after a short time.
+        return
+
+
+@Client.on_callback_query(filters.regex(r"^next_"))
 async def next_page(bot, query):
-    ident, req, key, offset = query.data.split("_")
+    parts = query.data.split("_")
+    if len(parts) != 4 or not query.message:
+        return await answer_page(query, EXPIRED, show_alert=True)
+    _, req, key, offset = parts
     if not _is_owner(req, query.from_user.id):
-        return await query.answer(NOT_YOUR_MSG, show_alert=True)
-    
+        return await answer_page(query, NOT_YOUR_MSG, show_alert=True)
+    search = BUTTONS.get(key)
+    if not search or not offset.isdecimal() or int(offset) > 2147483647:
+        return await answer_page(query, EXPIRED, show_alert=True)
+    offset = int(offset)
     # --- FSUB CHECK: join pannala / leave pannitaanga -> bot PM-la FSub page open aagum ---
     from utils import get_missing_channels
     missing = await get_missing_channels(query.from_user.id, bot)
     if missing:
         try:
-            return await query.answer(url=f"https://t.me/{temp.U_NAME}?start=fsub")
+            return await answer_page(query, url=f"https://t.me/{temp.U_NAME}?start=fsub")
         except Exception:
-            return await query.answer("Join the FSub channels in the bot PM first!", show_alert=True)
+            return await answer_page(query, "Join the FSub channels in the bot PM first!", show_alert=True)
     # --------------------------------------------
 
-    try:
-        offset = int(offset)
-    except:
-        offset = 0
-
-    search = BUTTONS.get(key)
-    if not search:
-        await query.answer(script.OLD_MES, show_alert=True)
-        return
-
     files, n_offset, total = await get_search_results(search, offset=offset, filter=True)
-    try:
-        n_offset = int(n_offset)
-    except:
-        n_offset = 0
-
     if not files:
-        return
+        BUTTONS.pop(key, None)
+        return await answer_page(query, EXPIRED, show_alert=True)
 
     # Movie name vachu group panni, Low MB to High GB sort pannum
     files.sort(key=lambda x: (x.file_name.lower(), x.file_size if x.file_size else 0), reverse=False)
@@ -153,35 +157,13 @@ async def next_page(bot, query):
                     )
                 ])
 
-    if 0 < offset <= 10:
-        off_set = 0
-    elif offset == 0:
-        off_set = None
-    else:
-        off_set = offset - 10
-
-    if n_offset == 0 or len(files) < 10:
-        btn.append(
-            [
-                InlineKeyboardButton("◀️ BACK", callback_data=f"next_{req}_{key}_{off_set}"),
-                InlineKeyboardButton(f"📃 {math.ceil(int(offset) / 10) + 1} / {math.ceil(total / 10)}", callback_data="pages")
-            ]
-        )
-    elif off_set is None:
-        btn.append(
-            [
-                InlineKeyboardButton(f"📃 {math.ceil(int(offset) / 10) + 1} / {math.ceil(total / 10)}", callback_data="pages"),
-                InlineKeyboardButton("NEXT ▶️", callback_data=f"next_{req}_{key}_{n_offset}")
-            ]
-        )
-    else:
-        btn.append(
-            [
-                InlineKeyboardButton("◀️ BACK", callback_data=f"next_{req}_{key}_{off_set}"),
-                InlineKeyboardButton(f"📃 {math.ceil(int(offset) / 10) + 1} / {math.ceil(total / 10)}", callback_data="pages"),
-                InlineKeyboardButton("NEXT ▶️", callback_data=f"next_{req}_{key}_{n_offset}")
-            ]
-        )
+    navigation = []
+    if offset:
+        navigation.append(InlineKeyboardButton("◀️ BACK", callback_data=f"next_{req}_{key}_{max(0, offset - 10)}"))
+    navigation.append(InlineKeyboardButton(f"📃 {offset // 10 + 1} / {math.ceil(total / 10)}", callback_data="pages"))
+    if n_offset:
+        navigation.append(InlineKeyboardButton("NEXT ▶️", callback_data=f"next_{req}_{key}_{n_offset}"))
+    btn.append(navigation)
 
     btn.append([InlineKeyboardButton("📝 Request Movie 📝", url="https://t.me/Tamilmovieslink_bot")])
     
@@ -199,12 +181,18 @@ async def next_page(bot, query):
             )
     except MessageNotModified:
         pass
+    except (MessageIdInvalid, MessageEditTimeExpired):
+        BUTTONS.pop(key, None)
+        return await answer_page(query, EXPIRED, show_alert=True)
 
-    await query.answer()
+    await answer_page(query)
 
 @Client.on_callback_query(filters.regex(r"^spol")) 
 async def advantage_spoll_choker(bot, query):
-    _, user, movie_ = query.data.split('#')
+    parts = query.data.split('#')
+    if len(parts) != 3 or not query.message:
+        return await answer_page(query, EXPIRED, show_alert=True)
+    _, user, movie_ = parts
     if not _is_owner(user, query.from_user.id):
         return await query.answer(NOT_YOUR_MSG, show_alert=True)
         
@@ -223,11 +211,11 @@ async def advantage_spoll_choker(bot, query):
     if not query.message.reply_to_message:
         return await query.answer("Original message has been deleted!", show_alert=True)
         
-    movies = SPELL_CHECK.get(query.message.reply_to_message.id)
-    if not movies:
-        return await query.answer(script.OLD_MES, show_alert=True)
+    movies = SPELL_CHECK.get((query.message.chat.id, query.message.reply_to_message.id))
+    if not movies or not movie_.isdecimal() or int(movie_) >= len(movies):
+        return await answer_page(query, EXPIRED, show_alert=True)
     movie = movies[(int(movie_))]
-    await query.answer(script.CHK_MOV_ALRT)
+    await answer_page(query, "Checking database…")
     files, offset, total_results = await get_search_results(movie, offset=0, filter=True)
     if files:
         await auto_filter(bot, query, (movie, files, offset, total_results))
@@ -237,7 +225,10 @@ async def advantage_spoll_choker(bot, query):
 
 @Client.on_callback_query(filters.regex(r"^(close_data|alertmessage|file|pages)"))
 async def cb_handler(client: Client, query: CallbackQuery):
+    if not query.message:
+        return await answer_page(query, EXPIRED, show_alert=True)
     if query.data == "close_data":
+        await answer_page(query)
         try:
             await query.message.delete() # Bot-oda panel message-a delete pannum
             if query.message.reply_to_message:
@@ -255,44 +246,21 @@ async def cb_handler(client: Client, query: CallbackQuery):
         # 2. FSub check: bot PM /start-la fsub_gate nadakkum. Channel leave pannirundha anga FSub page varum,
         #    join pannina udane intha file automatic-aa varum. (alert-ku badhula direct FSub page)
 
-        ident, file_id = query.data.split("#")
+        ident, _, file_id = query.data.partition("#")
+        if not file_id:
+            return await answer_page(query, EXPIRED, show_alert=True)
         files_ = await get_file_details(file_id)
         if not files_:
             return await query.answer('No such file exist.')
-        files = files_[0]
-        
-        title = clean_filename(getattr(files, 'file_name', None) or (files.get('file_name', '') if isinstance(files, dict) else ''))
-        size = get_size(getattr(files, 'file_size', None) or (files.get('file_size', 0) if isinstance(files, dict) else 0))
-        f_caption = clean_filename(getattr(files, 'caption', None) or (files.get('caption', '') if isinstance(files, dict) else ''))
-        
         settings = await get_settings(query.message.chat.id)
-        if not settings:
-             settings = {"button": True, "botpm": False, "file_secure": False, "imdb": False, "spell_check": False, "template": IMDB_TEMPLATE, "welcome": False}
-        pre = build_pre(settings)
-
-        if CUSTOM_FILE_CAPTION:
-            try:
-                f_caption = CUSTOM_FILE_CAPTION.format(file_name='' if title is None else title,
-                                                       file_size='' if size is None else size,
-                                                       file_caption='' if f_caption is None else f_caption)
-            except Exception as e:
-                logger.exception(e)
-            f_caption = f_caption
-        if f_caption is None:
-            f_caption = f"{title}"
-
+        pre = build_pre(settings or {})
         try:
-            # FSub + verify ellam bot PM /start-la nadakkum, so inga direct deep link mattum
-            await query.answer(url=f"https://t.me/{temp.U_NAME}?start={pre}_{file_id}")
-        except UserIsBlocked:
-            await query.answer('Unblock the bot mahn !', show_alert=True)
-        except PeerIdInvalid:
-            await query.answer(url=f"https://t.me/{temp.U_NAME}?start={pre}_{file_id}")
-        except Exception as e:
-            await query.answer(url=f"https://t.me/{temp.U_NAME}?start={pre}_{file_id}")
+            await answer_page(query, url=f"https://t.me/{temp.U_NAME}?start={pre}_{file_id}")
+        except (UserIsBlocked, PeerIdInvalid, ButtonUrlInvalid):
+            await answer_page(query, "Please open the bot in private chat and try again.", show_alert=True)
 
     elif query.data == "pages":
-        await query.answer()
+        await answer_page(query)
 
 
 async def auto_filter(client, msg, spoll=False):
@@ -319,6 +287,8 @@ async def auto_filter(client, msg, spoll=False):
                 
                 # JUNK WORDS REMOVER (Using Global Regex)
                 search = JUNK_REGEX.sub('', search).strip()
+                if not search:
+                    return
                 
                 # SPAM FILTER
                 is_spam = False
@@ -488,40 +458,14 @@ async def auto_filter(client, msg, spoll=False):
                 
         btn.append([InlineKeyboardButton("📝 Request Movie 📝", url="https://t.me/Tamilmovieslink_bot")])
         
-        imdb = await get_poster(search, file=(files[0]).file_name) if settings["imdb"] else None
+        imdb = await get_poster(search, file=(files[0]).file_name) if settings["imdb"] and not HYPER_MODE else None
         TEMPLATE = settings['template']
         if imdb:
-            cap = TEMPLATE.format(
-                query=search,
-                title=imdb['title'],
-                votes=imdb['votes'],
-                aka=imdb["aka"],
-                seasons=imdb["seasons"],
-                box_office=imdb['box_office'],
-                localized_title=imdb['localized_title'],
-                kind=imdb['kind'],
-                imdb_id=imdb["imdb_id"],
-                cast=imdb["cast"],
-                runtime=imdb["runtime"],
-                countries=imdb["countries"],
-                certificates=imdb["certificates"],
-                languages=imdb["languages"],
-                director=imdb["director"],
-                writer=imdb["writer"],
-                producer=imdb["producer"],
-                composer=imdb["composer"],
-                cinematographer=imdb["cinematographer"],
-                music_team=imdb["music_team"],
-                distributors=imdb["distributors"],
-                release_date=imdb['release_date'],
-                year=imdb['year'],
-                genres=imdb['genres'],
-                poster=imdb['poster'],
-                plot=imdb['plot'],
-                rating=imdb['rating'],
-                url=imdb['url'],
-                **locals()
-            )
+            try:
+                cap = TEMPLATE.format(query=search, **imdb)
+            except (KeyError, ValueError, AttributeError, IndexError):
+                logger.warning("Invalid IMDb template, using the default")
+                cap = IMDB_TEMPLATE.format(query=search, **imdb)
         else:
             mention = message.from_user.mention if message.from_user else "User"
             cap = script.RESULT_TXT.format(mention=mention, query=search)
@@ -541,16 +485,7 @@ async def auto_filter(client, msg, spoll=False):
                     reply_markup=InlineKeyboardMarkup(btn)
                 )
                 asyncio.create_task(auto_delete_msgs(delauto, message, 60))
-            except (MediaEmpty, PhotoInvalidDimensions, WebpageMediaEmpty):
-                pic = imdb.get('poster')
-                poster = pic.replace('.jpg', "._V1_UX360.jpg")
-                delau = await message.reply_photo(
-                    photo=poster,
-                    caption=cap[:1024],
-                    reply_markup=InlineKeyboardMarkup(btn)
-                )
-                asyncio.create_task(auto_delete_msgs(delau, message, 60))
-            except Exception as e:
+            except PHOTO_ERRORS:
                 audel = await message.reply_text(cap, reply_markup=InlineKeyboardMarkup(btn))
                 asyncio.create_task(auto_delete_msgs(audel, message, 60))
         else:
@@ -576,7 +511,7 @@ async def auto_filter(client, msg, spoll=False):
         logger.exception(f"CRITICAL ERROR IN AUTO_FILTER: {final_error}")
 
 async def advantage_spell_chok(client, msg):
-    mv_id = msg.id
+    mv_id = (msg.chat.id, msg.id)
     mv_rqst = msg.text
     reqstr1 = msg.from_user.id if msg.from_user else 0
     
@@ -604,15 +539,15 @@ async def advantage_spell_chok(client, msg):
     movielist = []
     
     if movies:
-        movielist += [movie.get('title') for movie in movies]
+        movielist += [movie.get('title') for movie in movies if movie.get('title')]
 
     if not movielist:
         try:
             first_char = query[0] if query else ""
             if first_char:
                 # RAM save panna file_name mattum edukkurom, limit 500 aakkiduvom
-                cursor = Media.collection.find(
-                    {"file_name": {"$regex": f"^{first_char}", "$options": "i"}},
+                cursor = media_collection.find(
+                    {"file_name": {"$regex": f"^{re.escape(first_char)}", "$options": "i"}},
                     {"file_name": 1, "_id": 0}
                 ).sort("$natural", -1).limit(500)
                 db_files = await cursor.to_list(length=500)
@@ -662,4 +597,3 @@ async def advantage_spell_chok(client, msg):
     )
     
     asyncio.create_task(auto_delete_msgs(spell_check_del, msg, 180))
-

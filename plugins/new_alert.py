@@ -92,6 +92,8 @@ async def alert_handler(client, message):
         if clean_name in LAST_SENT:
             if current_time - LAST_SENT[clean_name] < 300: 
                 return
+        if len(LAST_SENT) >= 1000:
+            LAST_SENT.pop(next(iter(LAST_SENT)))
         LAST_SENT[clean_name] = current_time
 
         # Anti-Copyright Magic: Ovvoru letter-kum naduvula invisible space add pandrom

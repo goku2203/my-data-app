@@ -2,17 +2,16 @@ import logging
 import asyncio
 import re
 import aiohttp
-import urllib.parse
-from database.channel_db import get_all_index_channels
-from pyrogram import enums
+import html
+from telegram_media import PHOTO_ERRORS
 from pyrogram import Client, filters
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
-from database.ia_filterdb import save_file, unpack_new_file_id
-from utils import temp, get_size
+from database.ia_filterdb import unpack_new_file_id
+from utils import temp
 from pyrogram.enums import ParseMode
 
 # FIX: Inga ADMINS add pannirukken
-from info import CHANNELS, UPDATES_CHANNEL, USER_REQ_DB_CHANNEL, ANIME_CHANNEL_ID, TMDB_API_KEY, ADMINS
+from info import UPDATES_CHANNEL, USER_REQ_DB_CHANNEL, ANIME_CHANNEL_ID, TMDB_API_KEY, ADMINS
 # FIX: Inga db import add pannirukken
 from database.users_chats_db import db
 
@@ -23,6 +22,8 @@ BATCH_DATA = {}
 BATCH_TASKS = {}
 POST_CAPTIONS = {} 
 LAST_POST = {}
+BATCH_DELAY = 10
+POST_LIMIT = asyncio.Semaphore(2)
 
 @Client.on_message(filters.command("autopost") & filters.user(ADMINS))
 async def toggle_autopost(client, message):
@@ -181,239 +182,126 @@ def get_year(filename):
     match = re.search(r'\b(19|20)\d{2}\b', filename)
     return match.group(0) if match else "N/A"
 
-def get_quality_category(filename):
-    if not filename: return "HD-Rip"
-    filename = filename.lower()
-    if "2160p" in filename or "4k" in filename: return "4K"
-    if "1080p" in filename: return "FULL HD"
-    if "720p" in filename: return "Only HD"
-    return "HD-Rip" 
-
-def get_quality_short(filename):
-    if not filename: return "HD-Rip"
-    filename = filename.lower()
-    if "2160p" in filename or "4k" in filename: return "4K"
-    if "1080p" in filename: return "FHD"
-    if "720p" in filename: return "HD"
-    return "HD-Rip"
-
 def get_safe_name(name):
     return "\u200B".join(list(name))
 
 async def get_tmdb_image(movie_name, year):
-    try:
-        search_url = f"https://api.themoviedb.org/3/search/movie?api_key={TMDB_API_KEY}&query={urllib.parse.quote(movie_name)}"
-        async with aiohttp.ClientSession() as session:
-            async with session.get(search_url) as response:
-                data = await response.json()
-                if not data.get('results'):
-                    return None
-                movie = None
-                if year and year != "N/A":
-                    for result in data['results']:
-                        res_year = result.get('release_date', '')[:4]
-                        if res_year == year:
-                            movie = result
-                            break
-                
-                if not movie:
-                    movie = data['results'][0]
-                
-                movie_id = movie['id']
-                fallback_poster = f"https://image.tmdb.org/t/p/original{movie['poster_path']}" if movie.get('poster_path') else None
-        images_url = f"https://api.themoviedb.org/3/movie/{movie_id}/images?api_key={TMDB_API_KEY}"
-        async with aiohttp.ClientSession() as session:
-            async with session.get(images_url) as response:
-                img_data = await response.json()
-                
-                if img_data.get('backdrops'):
-                    for backdrop in img_data['backdrops']:
-                        if backdrop.get('iso_639_1') == 'ta':
-                            return f"https://image.tmdb.org/t/p/original{backdrop['file_path']}"
-                    
-                    for backdrop in img_data['backdrops']:
-                        if backdrop.get('iso_639_1') == 'en':
-                            return f"https://image.tmdb.org/t/p/original{backdrop['file_path']}"
-                
-                return fallback_poster
-    except Exception as e:
-        logger.error(f"TMDB Error: {e}")
+    if not TMDB_API_KEY:
         return None
-
-# --- 2. BATCH SENDER ---
-async def send_batched_post(client, clean_name):
+    base = "https://api.themoviedb.org/3"
+    poster = None
     try:
-        await asyncio.sleep(10)
-    except asyncio.CancelledError:
-        return
-        
-    # Adding a MASTER TRY-CATCH to catch any silent crashes
-    try:
-        if clean_name not in BATCH_DATA:
-            return
-        raw_files_list = BATCH_DATA.pop(clean_name)
-        if clean_name in BATCH_TASKS:
-            del BATCH_TASKS[clean_name]
-        unique_files = []
-        seen_sizes = set()
-        for f in raw_files_list:
-            if f['size'] not in seen_sizes:
-                unique_files.append(f)
-                seen_sizes.add(f['size'])
-                
-        if not unique_files:
-            return
-        all_audios = set()
-        first_file = unique_files[0]
-        
-        for f in unique_files:
-            langs = f['audio'].split(' - ')
-            for l in langs:
-                if l != "Original Audio":
-                    all_audios.add(l)
-        
-        if all_audios:
-            priority = ['Tamil', 'Telugu', 'Hindi', 'Malayalam', 'Kannada', 'English']
-            sorted_audios = sorted(all_audios, key=lambda x: priority.index(x) if x in priority else 99)
-            final_audio_str = " - ".join(sorted_audios)
-        else:
-            final_audio_str = first_file['audio']
-        all_prints = set()
-        for f in unique_files:
-            if f['print_q']:
-                all_prints.add(f['print_q'])
-                
-        final_print_str = " | ".join(all_prints) if all_prints else "HD Print"
-        categorized = { "4K": [], "FULL HD": [], "Only HD": [], "HD-Rip": [] }
-        
-        for file in unique_files:
-            cat = file['category']
-            if cat in categorized:
-                categorized[cat].append(file)
-            else:
-                categorized["HD-Rip"].append(file)
-        safe_title = get_safe_name(clean_name)
-        movie_year = first_file['year']
-        
-        # ✅ Full Caption Search Protection added here
-        safe_year = get_safe_name(f"Year: {movie_year}")
-        safe_audio = get_safe_name(f"Audio: {final_audio_str}")
-        safe_quality = get_safe_name(f"Quality: {final_print_str}")
-        safe_get_here = get_safe_name("Get Here:-")
-        
-        # TMDB Image fetch
-        image_url = await get_tmdb_image(clean_name, movie_year)
-        # Intha edathula thaan template change pannirukken
-        caption = (
-            f"🎬 <b>{safe_title}</b>\n\n"
-            f"<blockquote>🗓 <b><i>{safe_year}</i></b>\n"
-            f"🔊 <b><i>{safe_audio}</i></b>\n"
-            f"💿 <b><i>{safe_quality}</i></b></blockquote>\n\n"
-            f"📥 <b>{safe_get_here}</b>\n"
-        )
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=6)) as session:
+            params = {"api_key": TMDB_API_KEY, "query": movie_name}
+            async with session.get(f"{base}/search/movie", params=params) as response:
+                response.raise_for_status()
+                matches = (await response.json()).get("results") or []
+            if not matches:
+                return None
+            movie = next((m for m in matches if (m.get("release_date") or "")[:4] == year), matches[0])
+            if movie.get("poster_path"):
+                poster = f"https://image.tmdb.org/t/p/w500{movie['poster_path']}"
+            async with session.get(f"{base}/movie/{movie['id']}/images",
+                                   params={"api_key": TMDB_API_KEY}) as response:
+                response.raise_for_status()
+                backdrops = (await response.json()).get("backdrops") or []
+            for language in ("ta", "en"):
+                for image in backdrops:
+                    if image.get("iso_639_1") == language and image.get("file_path"):
+                        return f"https://image.tmdb.org/t/p/w780{image['file_path']}"
+    except (aiohttp.ClientError, TimeoutError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        # Exception strings can contain the API key.
+        logger.warning("TMDB lookup failed (%s)", type(exc).__name__)
+    return poster
 
-        all_files_to_post = []
-        order = ["HD-Rip", "Only HD", "FULL HD", "4K"]
-        for category in order:
-            if categorized[category]:
-                all_files_to_post.extend(categorized[category])
 
-        if not all_files_to_post:
-            return
-
-        all_files_to_post.sort(key=lambda x: x['raw_size'])
-
-        # Files add panra logic with ├ and └
-        total_files = len(all_files_to_post)
-        for i, f in enumerate(all_files_to_post):
-            if i == total_files - 1:
-                caption += f"└ ⦿ <a href='{f['link']}'><b>{f['size']}</b></a>\n"
-            else:
-                caption += f"├ ⦿ <a href='{f['link']}'><b>{f['size']}</b></a>\n"
-
-        caption += "━━━━━━━━━━━━━━━━━━\n"
-        caption += "<blockquote><i>(Click the file size to download)</i></blockquote>\n\n"
-        caption += "<b><a href='https://t.me/anime_love8'>ᐅ Super Channel ᐊ</a></b>\n\n"
-        caption += "<b><a href='https://t.me/+0TPEBg7YCZM3NDM1'>💘 Anime Single File</a></b>"
-        # ✅ INTHA CORRECTED CODE-AH REPLACE PANNU:
-        if image_url:
-            sent = await client.send_photo(
-                chat_id=UPDATES_CHANNEL,
-                photo=image_url,
-                caption=caption,
-                parse_mode=ParseMode.HTML
-            )
-        else:
-            sent = await client.send_message(
-                chat_id=UPDATES_CHANNEL,
-                text=caption,
-                parse_mode=ParseMode.HTML
-            )
-        POST_CAPTIONS[sent.id] = caption
-        LAST_POST["id"] = sent.id
-        
-    except Exception as e:
-        # This will catch ANY silent error and print it to the Render Logs!
-        logger.error(f"❌ CRITICAL ERROR in Autopost: {e}", exc_info=True)
-
-# --- 3. MAIN LISTENER ---
-# Removed CHANNELS filter. Now it triggers dynamically based on the DB check below.
-@Client.on_message((filters.document | filters.video | filters.audio), group=1)
-async def media_handler(client, message):
-    
-    # Ignore messages sent directly to the bot (Private Chat)
-    if getattr(message.chat, "type", None) == enums.ChatType.PRIVATE:
-        return
-        
-    # Retrieve the list of allowed channels dynamically from the database
-    active_channels = await get_all_index_channels()
-    
-    # If the message comes from an unknown channel, ignore it
-    if message.chat.id not in active_channels:
-        return
-    try:
-        media = getattr(message, message.media.value)
-        file_id, file_ref = unpack_new_file_id(media.file_id)
-        
-        raw_name = message.caption if message.caption else media.file_name
-        
+async def publish_post(client, image_url, caption):
+    if image_url:
         try:
-            media.file_type = message.media.value
-            media.caption = message.caption
-            
-            await save_file(media)
-        except:
-            pass
-            
-        if message.chat.id in [ANIME_CHANNEL_ID, USER_REQ_DB_CHANNEL]:
+            return await client.send_photo(chat_id=UPDATES_CHANNEL, photo=image_url,
+                                           caption=caption, parse_mode=ParseMode.HTML)
+        except PHOTO_ERRORS as exc:
+            logger.warning("Poster rejected (%s), sending links as text", type(exc).__name__)
+    return await client.send_message(chat_id=UPDATES_CHANNEL, text=caption,
+                                     disable_web_page_preview=True, parse_mode=ParseMode.HTML)
+
+
+async def send_batched_post(client, key):
+    await asyncio.sleep(BATCH_DELAY)
+    BATCH_TASKS.pop(key, None)
+    files = BATCH_DATA.pop(key, [])
+    if not files:
+        return
+    try:
+        async with POST_LIMIT:
+            if not await db.get_autopost():
+                return
+            # Distinct files can have the same rounded size.
+            unique = {f['link']: f for f in files}
+            ordered = sorted(unique.values(), key=lambda f: f['raw_size'])
+            for start in range(0, len(ordered), 24):
+                await post_group(client, ordered[start:start + 24])
+    except Exception:
+        logger.exception("Autopost failed")
+
+
+async def post_group(client, files):
+    first = files[0]
+    languages = {lang for f in files for lang in f['audio'].split(' - ') if lang != 'Original Audio'}
+    priority = ['Tamil', 'Telugu', 'Hindi', 'Malayalam', 'Kannada', 'English', 'Multi Audio']
+    audio = ' - '.join(lang for lang in priority if lang in languages) or 'Original Audio'
+    quality = ' | '.join(sorted({f['print_q'] for f in files}))
+    title = html.escape(get_safe_name(first['name'][:100]))
+    year = first['year']
+    caption = (
+        f"🎬 <b>{title}</b>\n\n"
+        f"<blockquote>🗓 <b><i>{get_safe_name('Year: ' + year)}</i></b>\n"
+        f"🔊 <b><i>{get_safe_name('Audio: ' + audio)}</i></b>\n"
+        f"💿 <b><i>{get_safe_name('Quality: ' + quality)}</i></b></blockquote>\n\n"
+        f"📥 <b>{get_safe_name('Get Here:-')}</b>\n"
+    )
+    for index, file in enumerate(files):
+        marker = "└" if index == len(files) - 1 else "├"
+        caption += f"{marker} ⦿ <a href='{file['link']}'><b>{file['size']}</b></a>\n"
+
+    caption += "━━━━━━━━━━━━━━━━━━\n"
+    caption += "<blockquote><i>(Click the file size to download)</i></blockquote>\n\n"
+    caption += "<b><a href='https://t.me/anime_love8'>ᐅ Super Channel ᐊ</a></b>\n\n"
+    caption += "<b><a href='https://t.me/+0TPEBg7YCZM3NDM1'>💘 Anime Single File</a></b>"
+    image = await get_tmdb_image(first['name'], year)
+    sent = await publish_post(client, image, caption)
+    POST_CAPTIONS[sent.id] = caption
+    if len(POST_CAPTIONS) > 100:
+        POST_CAPTIONS.pop(next(iter(POST_CAPTIONS)))
+    LAST_POST["id"] = sent.id
+
+
+async def queue_post(client, message, media):
+    file_id, _ = unpack_new_file_id(media.file_id)
+    raw_name = message.caption or media.file_name or "Unknown File"
+    if message.chat.id in [ANIME_CHANNEL_ID, USER_REQ_DB_CHANNEL]:
+        return
+    if not UPDATES_CHANNEL:
+        return
+    # FIX: Inga autopost on/off logic check pandrom
+    is_autopost_on = await db.get_autopost()
+    if not is_autopost_on:
+        return  # Autopost OFF-la iruntha, db la save aagum aana channel-ku post aagathu
+    clean_name = get_clean_name(raw_name) or raw_name
+    year = get_year(raw_name)
+    key = (clean_name, year)
+    file_data = {
+        'name': clean_name,
+        'year': year,
+        'audio': get_audio(raw_name),
+        'print_q': get_print_quality(raw_name),
+        'size': get_clean_size(media.file_size),
+        'raw_size': media.file_size,
+        'link': f"https://t.me/{temp.U_NAME}?start=file_{file_id}"
+    }
+    BATCH_DATA.setdefault(key, []).append(file_data)
+    if key in BATCH_TASKS:
+        if len(BATCH_DATA[key]) >= 24:
             return
-        if not UPDATES_CHANNEL:
-            return
-        # FIX: Inga autopost on/off logic check pandrom
-        is_autopost_on = await db.get_autopost()
-        if not is_autopost_on:
-            return  # Autopost OFF-la iruntha, db la save aagum aana channel-ku post aagathu
-        clean_name = get_clean_name(raw_name)
-        
-        file_data = {
-            'name': clean_name,
-            'year': get_year(raw_name),
-            'category': get_quality_category(raw_name),
-            'short_q': get_quality_short(raw_name),
-            'audio': get_audio(raw_name),
-            'print_q': get_print_quality(raw_name), 
-            'size': get_clean_size(media.file_size),
-            'raw_size': media.file_size,
-            'link': f"https://t.me/{temp.U_NAME}?start=file_{file_id}"
-        }
-        if clean_name not in BATCH_DATA:
-            BATCH_DATA[clean_name] = []
-        BATCH_DATA[clean_name].append(file_data)
-        if clean_name in BATCH_TASKS:
-            BATCH_TASKS[clean_name].cancel()
-        task = asyncio.create_task(send_batched_post(client, clean_name))
-        BATCH_TASKS[clean_name] = task
-        
-        logger.info(f"⏳ Grouping: {clean_name} (30s Wait)")
-    except Exception as e:
-        logger.error(f"❌ Error: {e}")
+        BATCH_TASKS[key].cancel()
+    BATCH_TASKS[key] = asyncio.create_task(send_batched_post(client, key))
