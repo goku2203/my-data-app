@@ -1,4 +1,7 @@
-import time
+from verification import issue_link, redeem
+from telegram_media import PHOTO_ERRORS
+from scheduled_deletes import schedule
+from pyrogram.errors import MediaCaptionTooLong, EntityBoundsInvalid, EntitiesTooLong
 import logging
 import random
 import asyncio
@@ -12,20 +15,17 @@ from pyrogram import Client, filters, enums
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from Script import script
-from database.ia_filterdb import Media, get_file_details, unpack_new_file_id
+from database.ia_filterdb import media_collection, get_file_details, unpack_new_file_id
 from database.users_chats_db import db
-from info import ADMINS, LOG_CHANNEL, VERIFY_LOG_CHANNEL, PICS, CUSTOM_FILE_CAPTION, FILE_CHANNELS, FILE_CHANNEL_SENDING_MODE, FILE_AUTO_DELETE_SECONDS, IS_VERIFY
-from utils import get_settings, get_size, save_group_settings, temp, get_verify_link, check_verification, verify_user, parse_pre, build_settings_markup
+from info import ADMINS, LOG_CHANNEL, VERIFY_LOG_CHANNEL, PICS, CUSTOM_FILE_CAPTION, FILE_CHANNELS, FILE_CHANNEL_SENDING_MODE, FILE_AUTO_DELETE_SECONDS, IS_VERIFY, VERIFY_EXPIRE
+from utils import get_settings, get_size, save_group_settings, temp, check_verification, verify_user, parse_pre, build_settings_markup
 from plugins.menu import START_BUTTONS
 from plugins.fsub_manager import fsub_gate
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
-PENDING_VERIFY_FILES = {}
 AUTO_DELETE_SECONDS = 15
-VERIFY_SHAPE = re.compile(r'^[A-Za-z]{3,10}_\d{6,12}_[A-Za-z]{2,10}_.+$')
-
 async def create_file_buttons(client, sent_message):
     buttons = []
     if sent_message.chat.username:
@@ -61,91 +61,44 @@ async def auto_delete_message(client, message, delay):
     except Exception as e:
         logger.error(f"Error deleting message: {e}")
 
-async def auto_delete_file(client, message, delay):
-    try:
-        await asyncio.sleep(delay)
-        await message.delete()
-        logger.info(f"Deleted file from channel {message.chat.id}")
-    except Exception as e:
-        logger.error(f"Error deleting file: {e}")
-
 async def send_file_to_user(client, user_id, file_id, protect_content_flag, file_name=None, file_size=None, file_caption=None):
-    try:
-        safe_file_name = html.escape(file_name) if file_name else "Unknown File"
-        safe_file_size = html.escape(file_size) if file_size else "Unknown Size"
-        
-        # Admin auto-delete time edukkum
-        ad_settings = await db.get_autodelete_settings()
-        # ELLAA groups / channels / autopost / pazhaya links-kum ONE global time (/settings button-la maathalaam)
-        del_time = ad_settings['time']
-        ad_enabled = ad_settings['enabled']
-        logger.info(f"[SEND] user={user_id} protect={protect_content_flag} auto_delete_enabled={ad_enabled} time={del_time}min")
-        
-        caption = None
-        if CUSTOM_FILE_CAPTION:
-            try:
-                caption = CUSTOM_FILE_CAPTION.format(
-                    file_name=safe_file_name,
-                    file_size=safe_file_size,
-                    file_caption=file_caption if file_caption else ""
-                )
-                # Hardcoded 10 Minute-a admin time vachu replace pandrom
-                caption = caption.replace("10 Minute", f"{del_time} Minute")
-            except Exception as e:
-                logger.error(f"Error formatting caption: {e}")
-                caption = f"<b>📂 File:</b> <code>{safe_file_name}</code>\n<b>💾 Size:</b> <code>{safe_file_size}</code>"
-        else:
-            caption = f"<b>📂 File:</b> <code>{safe_file_name}</code>\n<b>💾 Size:</b> <code>{safe_file_size}</code>"
-
-        if FILE_CHANNEL_SENDING_MODE and FILE_CHANNELS:
-            channel_id = random.choice(FILE_CHANNELS)
-            sent_message = await client.send_cached_media(
-                chat_id=channel_id,
-                file_id=file_id,
-                caption=caption,
-                parse_mode=enums.ParseMode.HTML, 
-                protect_content=protect_content_flag
-            )
-            asyncio.create_task(auto_delete_file(client, sent_message, FILE_AUTO_DELETE_SECONDS))
-            
-            reply_markup = await create_file_buttons(client, sent_message)
-            
-            user_msg = await client.send_message(
-                chat_id=user_id,
-                text=f"**Your file is ready!**\n\nJoin the channel to view your file ",
-                protect_content=True,
-                reply_markup=reply_markup
-            )
-            asyncio.create_task(auto_delete_message(client, user_msg, AUTO_DELETE_SECONDS))
-        # ✅ INTHA CODE-AH REPLACE PANNU:
-        else:
-            msg = await client.send_cached_media(
-                chat_id=user_id,
-                file_id=file_id,
-                caption=caption,
-                parse_mode=enums.ParseMode.HTML,
-                protect_content=protect_content_flag,
-            )
-            if ad_enabled:
-                asyncio.create_task(auto_delete_file(client, msg, del_time * 60))
-        
-    except Exception as e:
-        logger.error(f"File send HTML error: {e}")
-        safe_fallback_caption = f"File: {file_name}\nSize: {file_size}"
+    name = html.escape(str(file_name or "Unknown File"))
+    size = html.escape(str(file_size or "Unknown Size"))
+    settings = await db.get_autodelete_settings()
+    via_channel = FILE_CHANNEL_SENDING_MODE and bool(FILE_CHANNELS)
+    delay = FILE_AUTO_DELETE_SECONDS if via_channel else settings['time'] * 60 if settings['enabled'] else None
+    destination = random.choice(FILE_CHANNELS) if via_channel else user_id
+    fallback = f"File: {file_name or 'Unknown File'}\nSize: {file_size or 'Unknown Size'}"
+    caption = f"<b>📂 File:</b> <code>{name}</code>\n<b>💾 Size:</b> <code>{size}</code>"
+    if CUSTOM_FILE_CAPTION:
         try:
-            msg = await client.send_cached_media(
-                chat_id=user_id,
-                file_id=file_id,
-                caption=safe_fallback_caption,
-                parse_mode=enums.ParseMode.DEFAULT, 
-                protect_content=False,
+            caption = CUSTOM_FILE_CAPTION.format(file_name=name, file_size=size, file_caption=file_caption or name)
+            if delay:
+                caption = caption.replace("10 Minute", f"{delay / 60:g} Minute")
+            elif CUSTOM_FILE_CAPTION == script.CUSTOM_FILE_CAPTION:
+                caption = caption.partition("━━━━━━━━━━━━━━━━━━")[0].rstrip()
+        except (KeyError, ValueError, IndexError):
+            logger.warning("Invalid CUSTOM_FILE_CAPTION template")
+
+    options = dict(chat_id=destination, file_id=file_id, protect_content=protect_content_flag)
+    try:
+        try:
+            sent = await client.send_cached_media(**options, caption=caption, parse_mode=enums.ParseMode.HTML)
+        except (MediaCaptionTooLong, EntityBoundsInvalid, EntitiesTooLong, ValueError):
+            sent = await client.send_cached_media(**options, caption=fallback[:500], parse_mode=enums.ParseMode.DISABLED)
+        if delay is not None:
+            await schedule(client, sent, delay)
+        if via_channel:
+            reply_markup = await create_file_buttons(client, sent)
+            notice = await client.send_message(
+                chat_id=user_id, text="**Your file is ready!**\n\nJoin the channel to view your file.",
+                protect_content=True, reply_markup=reply_markup,
             )
-            # DB la admin auto-delete on panniruntha mattum delete aagum
-            ad_settings = await db.get_autodelete_settings()
-            if ad_settings['enabled']:
-                asyncio.create_task(auto_delete_file(client, msg, ad_settings['time'] * 60))
-        except:
-            pass
+            asyncio.create_task(auto_delete_message(client, notice, AUTO_DELETE_SECONDS))
+    except Exception as exc:
+        logger.warning("File delivery failed (%s)", type(exc).__name__)
+        await client.send_message(user_id, "Unable to send this file. Please try again later.")
+
 
 @Client.on_message(filters.command("start") & filters.incoming)
 async def start(client, message):
@@ -170,9 +123,14 @@ async def start(client, message):
             await db.add_chat(message.chat.id, message.chat.title)
         return 
 
+    if not message.from_user:
+        return
     if not await db.is_user_exist(message.from_user.id):
         await db.add_user(message.from_user.id, message.from_user.first_name)
-        await client.send_message(LOG_CHANNEL, script.LOG_TEXT_P.format(message.from_user.id, message.from_user.mention))
+        try:
+            await client.send_message(LOG_CHANNEL, script.LOG_TEXT_P.format(message.from_user.id, message.from_user.mention))
+        except Exception as exc:
+            logger.warning("New user log failed (%s)", type(exc).__name__)
 
     # 🔐 FSub: bot start / file link / autopost link - ellathukkum MUDHALLA fsub page.
     # Join pannina udane automatic-aa inthe same /start flow thirumba run aagum (verify page / file).
@@ -184,22 +142,16 @@ async def start(client, message):
         
         reply_markup = InlineKeyboardMarkup(START_BUTTONS)
         
-        STICKER_ID = "CAACAgIAAxkBAAFGz4Vp14TkEDwLXzANxjQxctqfYSDePgAC0wUAAj-VzAqfWrvSXUfHMTsE"
+        caption = script.START_TXT.format(message.from_user.mention, temp.U_NAME, temp.B_NAME)
+        options = dict(reply_markup=reply_markup, parse_mode=enums.ParseMode.HTML, protect_content=True)
+        if PICS:
+            try:
+                return await message.reply_photo(photo=random.choice(PICS), caption=caption, **options)
+            except PHOTO_ERRORS:
+                pass
+        return await message.reply_text(caption, **options)
 
-        m = await message.reply_sticker(sticker=STICKER_ID)
-        await asyncio.sleep(2)
-        await m.delete()
-
-        await message.reply_photo(
-            photo=random.choice(PICS),
-            caption=script.START_TXT.format(message.from_user.mention, temp.U_NAME, temp.B_NAME),
-            reply_markup=reply_markup,
-            parse_mode=enums.ParseMode.HTML,
-            protect_content=True
-        )
-        return
-    
-    if len(message.command) == 2 and message.command[1].startswith('mntgx'):
+    if len(message.command) == 2 and message.command[1].startswith('mntgx-'):
         searches = message.command[1].split("-", 1)[1] 
         search = searches.replace('-', ' ')
         message.text = search 
@@ -210,114 +162,49 @@ async def start(client, message):
     data = message.command[1]
     is_just_verified = False
     
-    # Check verification callback payload
-    # Handles any variation from shorteners:
-    # verify_{user_id}_{payload}, {user_id}_{payload}, or {slug}_{user_id}_{slug}_{payload}
-    cmd_param = message.command[1]
-    is_verify_candidate = False
-    check_id = None
-    extracted_data = cmd_param
-    user_id_str = str(message.from_user.id)
-
-    parts = cmd_param.split("_")
-    if user_id_str in parts:
-        user_idx = parts.index(user_id_str)
-        check_id = user_id_str
-        extracted_data = "_".join(parts[user_idx + 1:]) if user_idx + 1 < len(parts) else ""
-        is_verify_candidate = True
-    elif cmd_param.startswith('verify_'):
-        link_parts = cmd_param.split("_", 2)
-        if len(link_parts) > 1:
-            check_id = link_parts[1]
-            extracted_data = link_parts[2] if len(link_parts) > 2 else ""
-            is_verify_candidate = True
-
-    elif VERIFY_SHAPE.match(cmd_param):
-        user_doc = await db.col.find_one({'id': message.from_user.id}) or {}
-        pending_file = user_doc.get('pending_file')
-        elapsed = time.time() - user_doc.get('pending_time', 0)
-        if pending_file and 15 <= elapsed <= 1800:
-            check_id = user_id_str
-            extracted_data = pending_file
-            is_verify_candidate = True
+    if data.startswith("verify_"):
+        data = await redeem(data.removeprefix("verify_"), message.from_user.id)
+        if not data:
+            return await message.reply_text("Verification expired or invalid. Please request the file again.")
+        v_settings = await verify_user(message.from_user.id)
+        is_just_verified = True
+        if v_settings.get('mode') == 'time':
+            success_msg = f"<b>✅ Vᴇʀɪғɪᴄᴀᴛɪᴏɴ Sᴜᴄᴄᴇssғᴜʟ!</b>\n\n<i>Your access is activated for {v_settings.get('hours', 0)} Hours. File Uploading... Please wait...</i>"
         else:
-            await message.reply_text("❌ Verification expired or incomplete. Please request the file again.")
-            return
+            success_msg = "<b>✅ Vᴇʀɪғɪᴄᴀᴛɪᴏɴ Sᴜᴄᴄᴇssғᴜʟ!</b>\n\n<i>File Uploading... Please wait...</i>"
 
-    if is_verify_candidate:
+        v_msg = await message.reply_text(success_msg, protect_content=True)
+        asyncio.create_task(auto_delete_helper(v_msg, 5))
+
         try:
-            logger.info(f"🔑 [VERIFY] Verify link received from User: {message.from_user.id} | Payload: {cmd_param}")
-            if str(message.from_user.id) == check_id:
-                v_settings = await verify_user(message.from_user.id)
-                logger.info(f"✅ [VERIFY] User {message.from_user.id} verified! Mode: {v_settings.get('mode')} ({v_settings.get('hours', 0)}h)")
-                
-                if v_settings.get('mode') == 'time':
-                    success_msg = f"<b>✅ Vᴇʀɪғɪᴄᴀᴛɪᴏɴ Sᴜᴄᴄᴇssғᴜʟ!</b>\n\n<i>Your access is activated for {v_settings.get('hours', 0)} Hours. File Uploading... Please wait...</i>"
-                else:
-                    success_msg = "<b>✅ Vᴇʀɪғɪᴄᴀᴛɪᴏɴ Sᴜᴄᴄᴇssғᴜʟ!</b>\n\n<i>File Uploading... Please wait...</i>"
-                    
-                v_msg = await message.reply_text(success_msg, protect_content=True)
-                asyncio.create_task(auto_delete_helper(v_msg, 5))
-                
-                try:
-                    user_mention = message.from_user.mention if message.from_user else "Unknown"
-                    user_id = message.from_user.id
-                    log_msg = script.VERIFY_LOG_TXT.format(
-                        mention=user_mention,
-                        id=user_id,
-                        mode=str(v_settings.get('mode', '')).title()
-                    )
-                    await client.send_message(chat_id=VERIFY_LOG_CHANNEL, text=log_msg)
-                except Exception as e:
-                    logger.error(f"Verify Log Error: {e}")
-                    
-                is_just_verified = True
-                data = extracted_data
-                logger.info(f"➡️ [VERIFY] File payload correctly extracted to data: '{data}'")
-            else:
-                logger.warning(f"❌ [VERIFY] User ID mismatch! Sender: {message.from_user.id} vs check_id: {check_id}")
-                await message.reply_text("❌ Invalid Verification Link!")
-                return
+            user_mention = message.from_user.mention if message.from_user else "Unknown"
+            user_id = message.from_user.id
+            log_msg = script.VERIFY_LOG_TXT.format(
+                mention=user_mention,
+                id=user_id,
+                mode=str(v_settings.get('mode', '')).title()
+            )
+            await client.send_message(chat_id=VERIFY_LOG_CHANNEL, text=log_msg)
         except Exception as e:
-            logger.error(f"❌ [VERIFY ERROR] {e}", exc_info=True)
-            return
+            logger.error(f"Verify Log Error: {e}")
 
-    # Flag True-a iruntha intha box loop aagathu, direct-a file send aagidum
     if IS_VERIFY and not is_just_verified:
         if not await check_verification(client, message.from_user.id):
             
-            ad_settings = await db.get_autodelete_settings()
-            del_time = ad_settings['time']
-            del_seconds = del_time * 60
+            del_seconds = VERIFY_EXPIRE
             
             anim_msg = await message.reply_text("<b><i>⏳ Fetching File Details... Please wait!</i></b>", parse_mode=enums.ParseMode.HTML, protect_content=True)
-            verify_url = await get_verify_link(message.from_user.id, data)
-            # Store pending file so user always gets the exact requested file after verifying!
-            try:
-                PENDING_VERIFY_FILES[message.from_user.id] = data
-                await db.col.update_one({'id': message.from_user.id}, {'$set': {'pending_file': data, 'pending_time': time.time()}}, upsert=True)
-            except Exception as pe:
-                logger.error(f"Error saving pending_file: {pe}")
-            raw_caption = "Unknown Filename"
-            
-            try:
-                files_ = await get_file_details(data)
-                if not files_ and "_" in data:
-                    try:
-                        _, temp_file_id = data.split('_', 1)
-                        files_ = await get_file_details(temp_file_id)
-                    except Exception:
-                        pass
-
-                if not files_:
-                    await anim_msg.edit_text(script.DELETED_FILE_TXT, parse_mode=enums.ParseMode.HTML)
-                    asyncio.create_task(auto_delete_helper(anim_msg, 30))
-                    return
-
-                raw_caption = getattr(files_[0], 'caption', '') or (files_[0].get('caption', '') if isinstance(files_[0], dict) else '')
-            except Exception as e:
-                logger.error(f"Error getting file details: {e}")
-                
+            files_ = await get_file_details(data)
+            if not files_:
+                await anim_msg.edit_text(script.DELETED_FILE_TXT, parse_mode=enums.ParseMode.HTML)
+                asyncio.create_task(auto_delete_helper(anim_msg, 30))
+                return
+            raw_caption = html.escape(files_[0].file_name[:300])
+            verify_url = await issue_link(temp.U_NAME, message.from_user.id, data)
+            if not verify_url:
+                await anim_msg.edit_text("Verification is temporarily unavailable. Please contact the bot admin.")
+                asyncio.create_task(auto_delete_helper(anim_msg, 60))
+                return
             buttons = [
                 [InlineKeyboardButton("✨ Click Here To Verify ✨", url=verify_url)],
                 [InlineKeyboardButton("❓ How to Download ❓", url="https://t.me/howtoo1/7")]
@@ -330,14 +217,14 @@ async def start(client, message):
                     "<b>🎉 Premium Access : Activation Required!</b>\n\n"
                     f"<blockquote>🚀 <b>Activate {v_settings['hours']} Hours Unlimited Access!</b>\n\n"
                     f"<i>Verify just one time! Enjoy unlimited direct downloads for the next {v_settings['hours']} hours without any links.</i></blockquote>\n\n"
-                    "⚠️ <b>Note : </b><i>Click the verify button below to activate your session.</i>"
+                    "⚠️ <b>Note : </b><i>Tap Verify, then Continue. Finish all steps in the same browser.</i>"
                 )
             else:
                 verify_text = (
                     "<b>🔒 File Locked : Verification Required!</b>\n\n"
                     f"<blockquote>📂 <b>File:</b> <i>{raw_caption}</i>\n\n"
                     "<i>Please verify to unlock this file. You will get direct file access after verification.</i></blockquote>\n\n"
-                    "⚠️ <b>Note : </b><i>Click the verify button below to continue.</i>"
+                    "⚠️ <b>Note : </b><i>Tap Verify, then Continue. Finish all steps in the same browser.</i>"
                 )
                 
             await anim_msg.edit_text(
@@ -349,91 +236,26 @@ async def start(client, message):
             asyncio.create_task(auto_delete_helper(anim_msg, del_seconds))
             return
 
-    try:
-        pre, file_id = data.split('_', 1)
-    except:
-        file_id = data
-        pre = ""
-    
-        
-    files_ = await get_file_details(file_id)
-    if not files_:
-        files_ = await get_file_details(data)
-
-    # 🎯 PENDING FILE FALLBACK: If shortener returned a mangled token or file not found after verification,
-    # retrieve the exact file the user asked for before verifying!
-    if not files_ and is_just_verified:
-        pending_file = PENDING_VERIFY_FILES.get(message.from_user.id)
-        if not pending_file:
-            user_doc = await db.col.find_one({'id': message.from_user.id})
-            if user_doc:
-                pending_file = user_doc.get('pending_file')
-        if pending_file:
-            files_ = await get_file_details(pending_file)
-            if files_:
-                data = pending_file
-                if "_" in data:
-                    pre, file_id = data.split("_", 1)
-                else:
-                    file_id = data
-    if not files_:
-        try:
-            b64_str = (base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))).decode("ascii")
-            if "_" in b64_str:
-                pre, file_id = b64_str.split("_", 1)
-            else:
-                file_id = b64_str
-            protect_content_flag, _ = parse_pre(pre)
-            files_ = await get_file_details(file_id)
-            if not files_:
-                files_ = await get_file_details(b64_str)
-            if files_:
-                files = files_[0]
-                actual_file_id = getattr(files, 'file_id', None) or getattr(files, 'id', None) or (files.get('file_id') or files.get('_id') if isinstance(files, dict) else file_id)
-                await send_file_to_user(
-                    client=client,
-                    user_id=message.from_user.id,
-                    file_id=actual_file_id,
-                    protect_content_flag=protect_content_flag,
-                    file_name=getattr(files, 'file_name', None) or (files.get('file_name', '') if isinstance(files, dict) else ''),
-                    file_size=get_size(getattr(files, 'file_size', 0) if not isinstance(files, dict) else files.get('file_size', 0)),
-                    file_caption=getattr(files, 'caption', None) or (files.get('caption', '') if isinstance(files, dict) else '')
-                )
-                return
-        except Exception:
-            pass
-            
+    files = await get_file_details(data)
+    if not files:
         msg = await message.reply(script.DELETED_FILE_TXT, parse_mode=enums.ParseMode.HTML)
         asyncio.create_task(auto_delete_helper(msg, 30, message))
         return
-        
-    files = files_[0]
-    if isinstance(files, dict):
-        title = files.get('file_name', 'Unknown')
-        size = get_size(files.get('file_size', 0))
-        f_caption = files.get('caption', '')
-        actual_file_id = files.get('file_id') or files.get('_id') or file_id
-    else:
-        title = getattr(files, 'file_name', 'Unknown')
-        size = get_size(getattr(files, 'file_size', 0))
-        f_caption = getattr(files, 'caption', '')
-        actual_file_id = getattr(files, 'file_id', None) or getattr(files, 'id', None) or file_id
-        
-    protect_content_flag, _ = parse_pre(pre)
+    file = files[0]
+    prefix = data.partition("_")[0]
+    if not prefix.startswith("file"):
+        try:
+            decoded = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("ascii")
+            prefix = decoded.partition("_")[0]
+        except (ValueError, UnicodeError):
+            pass
+    protect, _ = parse_pre(prefix)
     await send_file_to_user(
-        client=client,
-        user_id=message.from_user.id,
-        file_id=actual_file_id,
-        protect_content_flag=protect_content_flag,
-        file_name=title,
-        file_size=size,
-        file_caption=f_caption
+        client=client, user_id=message.from_user.id, file_id=file.file_id,
+        protect_content_flag=protect, file_name=file.file_name,
+        file_size=get_size(file.file_size), file_caption=file.caption,
     )
-    PENDING_VERIFY_FILES.pop(message.from_user.id, None)
-    try:
-        await db.col.update_one({'id': message.from_user.id}, {'$unset': {'pending_file': 1, 'pending_time': 1}})
-    except Exception:
-        pass
+
 
 @Client.on_message(filters.command('logs') & filters.user(ADMINS))
 async def log_file(bot, message):
@@ -461,14 +283,14 @@ async def delete(bot, message):
     
     file_id, file_ref = unpack_new_file_id(media.file_id)
 
-    result = await Media.collection.delete_one({
+    result = await media_collection.delete_one({
         '_id': file_id,
     })
     if result.deleted_count:
         await msg.edit('File is successfully deleted from database')
     else:
         file_name = re.sub(r"(_|\-|\.|\+)", " ", str(media.file_name))
-        result = await Media.collection.delete_many({
+        result = await media_collection.delete_many({
             'file_name': file_name,
             'file_size': media.file_size,
             'mime_type': media.mime_type
@@ -476,7 +298,7 @@ async def delete(bot, message):
         if result.deleted_count:
             await msg.edit('File is successfully deleted from database')
         else:
-            result = await Media.collection.delete_many({
+            result = await media_collection.delete_many({
                 'file_name': media.file_name,
                 'file_size': media.file_size,
                 'mime_type': media.mime_type

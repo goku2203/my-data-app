@@ -2,105 +2,156 @@ import uvloop
 import logging
 import logging.config
 import os
-import sys
 import asyncio
-import json
-import re
-from datetime import date, datetime, timedelta, timezone
-import pytz
+from datetime import datetime, timezone
 import aiohttp
 from aiohttp import web as webserver
 
 # Get logging configurations
-logging.config.fileConfig('logging.conf')
+logging.config.fileConfig("logging.conf")
 logging.getLogger().setLevel(logging.INFO)
 logging.getLogger("pyrogram").setLevel(logging.ERROR)
 logging.getLogger("imdbpy").setLevel(logging.ERROR)
-logging.getLogger("asyncio").setLevel(logging.CRITICAL - 1)
+logging.getLogger("asyncio").setLevel(logging.WARNING)
 
-# FIX: Create event loop BEFORE importing Pyrogram & use uvloop for speed
-uvloop.install()
-try:
-    loop = asyncio.get_event_loop()
-except RuntimeError:
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
+# Pyrofork captures the current loop during import.
+loop = uvloop.new_event_loop()
+asyncio.set_event_loop(loop)
 
-import tgcrypto
-from pyrogram import Client, __version__, enums
-from pyrogram.raw.all import layer
-from database.ia_filterdb import Media
+from pyrogram import Client, __version__, enums, idle
+from pyrogram.errors import FloodWait
+from database.connection import client as mongo_client
+import verification
+import scheduled_deletes
 from database.users_chats_db import db
-from info import SESSION, API_ID, API_HASH, BOT_TOKEN, LOG_STR, LOG_CHANNEL, DEFAULT_AUTH_CHANNELS, RENDER_URL, ADMINS
+from info import (
+    SESSION,
+    API_ID,
+    API_HASH,
+    BOT_TOKEN,
+    KEEP_ALIVE,
+    LOG_CHANNEL,
+    DEFAULT_AUTH_CHANNELS,
+    RENDER_URL,
+    ADMINS,
+)
 from utils import temp
-from typing import Union, Optional, AsyncGenerator
+from typing import Union, AsyncGenerator
 from pyrogram import types
-from Script import script
 from os import environ
 
 # Peer ID invalid fix
 from pyrogram import utils as pyroutils
+
 pyroutils.MIN_CHAT_ID = -999999999999
 pyroutils.MIN_CHANNEL_ID = -100999999999999
 
-PORT = environ.get("PORT", "8080")
+PORT = environ.get("PORT", "10000")
+READY = webserver.AppKey("ready", asyncio.Event)
 
 routes = webserver.RouteTableDef()
 
+
 @routes.get("/", allow_head=True)
 async def root_route_handler(request):
-    return webserver.Response(text="Bot is Running on Render!")
+    return await health_route_handler(request)
+
 
 @routes.get("/health", allow_head=True)
 async def health_route_handler(request):
+    if not request.app[READY].is_set():
+        return webserver.Response(text="Starting or stopping", status=503)
     return webserver.Response(text="OK")
 
-_VERIFY_HTML = None
-_CODE_OK = re.compile(r"^[A-Za-z0-9+/=_\- ]{8,4000}$")
 
-def _load_verify_html():
+_VERIFY_HTML = None
+_BROWSER_COOKIE = "__Host-mikasa-visit"
+_PRIVATE = {
+    "Cache-Control": "private, no-store",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "X-Robots-Tag": "noindex, nofollow",
+}
+
+
+def verification_page(view, status=200):
     global _VERIFY_HTML
     if _VERIFY_HTML is None:
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "verify.html"), "r", encoding="utf-8") as f:
+        with open(os.path.join(os.path.dirname(__file__), "verify.html"), encoding="utf-8") as f:
             _VERIFY_HTML = f.read()
-    return _VERIFY_HTML
+    # Only fixed internal view names are inserted, never URLs, tokens, or request data.
+    return webserver.Response(
+        status=status,
+        content_type="text/html",
+        headers=_PRIVATE,
+        text=_VERIFY_HTML.replace("__VERIFY_VIEW__", view),
+    )
+
+
+def visit_response(view, destination):
+    if view == "redirect":
+        raise webserver.HTTPSeeOther(location=destination, headers=_PRIVATE)
+    status = {"unavailable": 503, "expired": 410, "mismatch": 403, "early": 429}[view]
+    return verification_page(view, status)
+
 
 @routes.get("/verify", allow_head=True)
 async def verify_route_handler(request):
     code = request.query.get("code", "")
-    if not code or not _CODE_OK.match(code):
-        return webserver.Response(text="Invalid Security Token!", status=400)
-    try:
-        html_content = _load_verify_html()
-    except Exception as e:
-        return webserver.Response(text=f"Error loading verification file: {e}", status=500)
-    return webserver.Response(
-        text=html_content,
-        content_type="text/html",
-        headers={
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-            "X-Frame-Options": "DENY",
-            "Referrer-Policy": "no-referrer",
-            "X-Robots-Tag": "noindex, nofollow",
-        },
+    if not verification.CODE.fullmatch(code):
+        return verification_page("expired", 400)
+    if not await verification.available(code):
+        return verification_page("expired", 410)
+    response = verification_page("check")
+    browser = request.cookies.get(_BROWSER_COOKIE, "")
+    if not verification.CODE.fullmatch(browser):
+        browser = verification.new_code()
+    response.set_cookie(
+        _BROWSER_COOKIE,
+        browser,
+        secure=True,
+        httponly=True,
+        samesite="Lax",
+        path="/",
+        max_age=verification.VERIFY_EXPIRE,
     )
+    return response
 
-async def web_server():
-    web_app = webserver.Application(client_max_size=30000000)
+
+@routes.post("/verify/continue")
+async def continue_handler(request):
+    if request.headers.get("Sec-Fetch-Site") not in (None, "same-origin"):
+        return verification_page("mismatch", 403)
+    browser = request.cookies.get(_BROWSER_COOKIE, "")
+    if not verification.CODE.fullmatch(browser):
+        return verification_page("cookies", 403)
+    if request.content_type != "application/x-www-form-urlencoded":
+        return verification_page("expired", 400)
+    page = (await request.post()).get("code", "")
+    if not verification.CODE.fullmatch(page):
+        return verification_page("expired", 400)
+    return visit_response(*await verification.begin_visit(page, browser))
+
+
+@routes.get("/verify/return", allow_head=False)
+async def return_handler(request):
+    ticket = request.query.get("ticket", "")
+    browser = request.cookies.get(_BROWSER_COOKIE, "")
+    if not verification.CODE.fullmatch(ticket) or not verification.CODE.fullmatch(browser):
+        return verification_page("mismatch", 403)
+    return visit_response(*await verification.finish_visit(ticket, browser))
+
+
+async def web_server(ready):
+    web_app = webserver.Application(client_max_size=16384)
+    web_app[READY] = ready
     web_app.add_routes(routes)
     return web_app
 
-async def preload_auth_channels():
-    if not await db.get_auth_channels():
-        await db.set_auth_channels(DEFAULT_AUTH_CHANNELS)
-        logging.info("Set default AUTH_CHANNELs in DB.")
 
-# ---------------- KEEP ALIVE + RENDER HOURS ALERT ----------------
-# RENDER_HOURS_ALERT    : intha hours-ku mela pona LOG_CHANNEL + ADMINS-ku alert (default 700)
-# RENDER_HOURS_LIMIT    : Render free limit (default 750)
-# RENDER_OTHER_SERVICES : same Render account-la 24/7 odura vera free service count (default 0)
-PING_EVERY = 240  # seconds
+PING_EVERY = 600
+
 
 async def _send_hours_alert(bot, used_hours, limit):
     left = max(limit - used_hours, 0)
@@ -109,7 +160,7 @@ async def _send_hours_alert(bot, used_hours, limit):
         f"Intha month use aana hours: <b>{used_hours:.1f} / {limit:.0f}</b>\n"
         f"Meedham iruppadhu: <b>{left:.1f} hrs</b> (approx)\n\n"
         "Limit mudinja Render ella free service-um suspend pannidum. "
-        "Munnadiye vera Render account-la deploy panna ready aagu, illa paid plan-ku maaru.\n\n"
+        "Render dashboard-la workspace usage check pannunga.\n\n"
         "<i>Note: ithu bot-oda own counter (approx). Exact value Render dashboard > Billing-la paaru.</i>"
     )
     targets = [LOG_CHANNEL] + [a for a in ADMINS if isinstance(a, int)]
@@ -119,8 +170,9 @@ async def _send_hours_alert(bot, used_hours, limit):
         except Exception as e:
             logging.error(f"Hours alert send failed for {chat}: {e}")
 
+
 async def _track_hours(bot):
-    """Ovvoru ping-kum 240s add pannum, threshold thaandina oru thadava alert anuppum."""
+    """Ovvoru ping-kum elapsed time add pannum, threshold thaandina oru thadava alert anuppum."""
     alert_at = float(environ.get("RENDER_HOURS_ALERT", "700"))
     limit = float(environ.get("RENDER_HOURS_LIMIT", "750"))
     others = int(environ.get("RENDER_OTHER_SERVICES", "0"))
@@ -146,202 +198,118 @@ async def _track_hours(bot):
         await _send_hours_alert(bot, used_hours, limit)
         await meta.update_one({"_id": "render_hours"}, {"$set": {"alerted": True}})
 
-async def keep_alive(bot):
-    async with aiohttp.ClientSession() as session:
+
+async def usage_monitor(bot):
+    """Best-effort public health check and estimated running-hours alert."""
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
         while True:
-            try:
-                target_url = RENDER_URL or environ.get("RENDER_EXTERNAL_URL", "")
-                if target_url:
-                    target_url = target_url.rstrip("/") + "/health"
-                    async with session.get(target_url, timeout=aiohttp.ClientTimeout(total=20)) as resp:
-                        await resp.read()
-                    logging.info(f"Sent keep-alive request to: {target_url}")
-            except Exception as e:
-                logging.error(f"Keep-alive request failed: {e}")
+            await asyncio.sleep(PING_EVERY)
+            if KEEP_ALIVE and RENDER_URL:
+                try:
+                    async with session.get(RENDER_URL + "/health") as response:
+                        response.raise_for_status()
+                        await response.read()
+                except (aiohttp.ClientError, TimeoutError) as exc:
+                    logging.warning("Public health check failed (%s)", type(exc).__name__)
             try:
                 await _track_hours(bot)
-            except Exception as e:
-                logging.error(f"Hours tracking failed: {e}")
-            await asyncio.sleep(PING_EVERY)
+            except Exception as exc:
+                logging.warning("Hours tracking failed (%s)", type(exc).__name__)
 
-# ---------------- MIDNIGHT AUTO RESTART (FIXED) ----------------
-# Restart pannum pothu "Midnight System Restarting" message id-a intha file la save pannuvom.
-# Process restart aanalum file irukkum (same container), so puthu process ithai paathu
-# antha old message-a delete pannidum.
-RESTART_FLAG = "restart_flag.json"
-IST = pytz.timezone('Asia/Kolkata')
 
-def _read_flag():
-    try:
-        with open(RESTART_FLAG, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return None
+async def load_settings():
+    temp.MAINT_MODE, (temp.BANNED_USERS, temp.BANNED_CHATS) = await asyncio.gather(
+        db.get_maintenance(), db.get_banned()
+    )
+    # An intentionally empty list set via /delfsub must stay empty.
+    if DEFAULT_AUTH_CHANNELS:
+        await db.config.update_one(
+            {"_id": "auth_channels"},
+            {"$setOnInsert": {"channels": DEFAULT_AUTH_CHANNELS}},
+            upsert=True,
+        )
+    await verification.tokens.create_index("expires", expireAfterSeconds=0)
+    await verification.tokens.create_index("page")
+    await verification.tokens.create_index("ticket", sparse=True)
+    await scheduled_deletes.jobs.create_index([("bot", 1), ("due", 1)])
+    await scheduled_deletes.jobs.create_index("expires", expireAfterSeconds=0)
 
-def _write_flag(data):
-    try:
-        with open(RESTART_FLAG, "w", encoding="utf-8") as f:
-            json.dump(data, f)
-    except Exception as e:
-        logging.error(f"Flag write failed: {e}")
-
-def _clear_flag():
-    try:
-        os.remove(RESTART_FLAG)
-    except FileNotFoundError:
-        pass
-    except Exception as e:
-        logging.error(f"Flag remove failed: {e}")
-
-async def auto_restart(client):
-    while True:
-        now = datetime.now(IST)
-        # Next midnight (naalaikku 12:00 AM) varaikkum thookkam
-        next_midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-        await asyncio.sleep((next_midnight - now).total_seconds() + 1)
-
-        today = datetime.now(IST).strftime("%Y-%m-%d")
-        flag = _read_flag()
-        # Innaikku already restart aaiduchu na thirumba restart pannaathey (loop guard)
-        if flag and flag.get("date") == today:
-            continue
-
-        logging.info("Midnight Auto-Restarting...")
-        msg_id = None
-        try:
-            m = await client.send_message(
-                chat_id=LOG_CHANNEL,
-                text="<b>Midnight System Restarting... Please Wait!</b>",
-                parse_mode=enums.ParseMode.HTML
-            )
-            msg_id = m.id
-        except Exception as e:
-            logging.error(f"Restart notice failed: {e}")
-
-        _write_flag({"date": today, "pending": True, "chat_id": LOG_CHANNEL, "msg_id": msg_id})
-        try:
-            if hasattr(client, "web_app") and client.web_app:
-                await client.web_app.cleanup()
-        except Exception:
-            pass
-        os.execl(sys.executable, sys.executable, *sys.argv)
 
 class Bot(Client):
-    #   INTHA CODE-AH REPLACE PANNU:
     def __init__(self):
         super().__init__(
             name=SESSION,
             api_id=API_ID,
             api_hash=API_HASH,
             bot_token=BOT_TOKEN,
-            workers=8,
+            workers=4,
             plugins={"root": "plugins"},
             sleep_threshold=5,
-            max_concurrent_transmissions=5,
+            max_concurrent_transmissions=2,
         )
+        self.ready = asyncio.Event()
+        self.background = set()
+        self.web_app = None
+
+    def background_task(self, coroutine):
+        task = asyncio.create_task(coroutine)
+        self.background.add(task)
+        task.add_done_callback(self.background.discard)
 
     async def start(self, **kwargs):
-        # Web server mudhalla start aagatum - Render port detect panna
-        try:
-            self.web_app = webserver.AppRunner(await web_server())
-            await self.web_app.setup()
-            bind_address = "0.0.0.0"
-            self.tcp_site = webserver.TCPSite(self.web_app, bind_address, int(PORT))
-            await self.tcp_site.start()
-            logging.info(f"  Web Server Started on Port {PORT}")
-        except Exception as e:
-            logging.error(f"  Web Server Error: {e}")
-
-        # Bot start aagum pothu maintenance status edukka (timeout guard prevents startup hang)
-        logging.info("Loading settings & ban list from MongoDB...")
-        try:
-            temp.MAINT_MODE = await asyncio.wait_for(db.get_maintenance(), timeout=20)
-            b_users, b_chats = await asyncio.wait_for(db.get_banned(), timeout=20)
-            temp.BANNED_USERS = b_users
-            temp.BANNED_CHATS = b_chats
-            logging.info("MongoDB startup load complete.")
-        except Exception as e:
-            logging.error(f"MongoDB startup load warning (using defaults): {e}")
-            temp.MAINT_MODE = False
-            temp.BANNED_USERS = []
-            temp.BANNED_CHATS = []
-
-        logging.info("Connecting to Telegram (Pyrogram start)...")
-        from pyrogram.errors import FloodWait
-        for attempt in range(1, 6):
+        self.web_app = webserver.AppRunner(await web_server(self.ready), access_log=None)
+        await self.web_app.setup()
+        site = webserver.TCPSite(self.web_app, "0.0.0.0", int(PORT))
+        await site.start()
+        logging.info("Listening on port %s, loading MongoDB settings", PORT)
+        # Never start accepting updates with an empty ban list on a DB outage.
+        await asyncio.wait_for(load_settings(), timeout=35)
+        logging.info("Connecting to Telegram")
+        for attempt in range(1, 4):
             try:
                 await asyncio.wait_for(super().start(), timeout=60)
                 break
-            except FloodWait as fw:
-                wait_s = getattr(fw, "value", getattr(fw, "x", 15))
-                logging.warning(f"Telegram FloodWait during startup: sleeping {wait_s}s (attempt {attempt}/5)")
-                await asyncio.sleep(wait_s + 1)
-            except Exception as e:
-                logging.error(f"Telegram start attempt {attempt}/5 failed: {e}")
-                if attempt == 5:
+            except (FloodWait, OSError, TimeoutError) as exc:
+                if attempt == 3 or self.is_connected:
                     raise
-                await asyncio.sleep(5)
+                delay = exc.value + 1 if isinstance(exc, FloodWait) else 5 * attempt
+                logging.warning("Telegram startup failed (%s), retry in %ss", type(exc).__name__, delay)
+                await asyncio.sleep(delay)
 
-        async def _ensure_indexes_bg():
-            try:
-                await Media.ensure_indexes()
-            except Exception as e:
-                logging.error(f"Media.ensure_indexes error: {e}")
-        asyncio.create_task(_ensure_indexes_bg())
-
-        me = await self.get_me()
-        temp.ME = me.id
-        temp.U_NAME = me.username
-        temp.B_NAME = me.first_name
-        self.username = '@' + me.username
-
-        await preload_auth_channels()
-        asyncio.create_task(keep_alive(self))
-        asyncio.create_task(auto_restart(self)) # Ithu thaan puthusa add panna timer task
-        logging.info(f"{me.first_name} running on Pyrogram v{__version__} (Layer {layer}) started on {me.username}.")
-        logging.info(LOG_STR)
-        
-        print("mntg4u</>")
-
-        now = datetime.now(IST)
-        today = now.strftime("%Y-%m-%d")
-        time_str = now.strftime("%I:%M:%S %p")
-
-        flag = _read_flag()
+        me = self.me
+        temp.ME, temp.U_NAME, temp.B_NAME = me.id, me.username, me.first_name
+        self.username = "@" + me.username
+        self.ready.set()
+        self.background_task(usage_monitor(self))
+        self.background_task(scheduled_deletes.run(self))
+        logging.info("Ready as @%s with Pyrofork %s", me.username, __version__)
         try:
-            if flag and flag.get("pending"):
-                # Midnight auto-restart: "Restarting..." message-a delete pannitu details anuppu
-                if flag.get("msg_id"):
-                    try:
-                        await self.delete_messages(flag["chat_id"], flag["msg_id"])
-                    except Exception as e:
-                        logging.error(f"Old restart msg delete failed: {e}")
-                await self.send_message(
-                    chat_id=LOG_CHANNEL,
-                    text=script.RESTART_GC_TXT.format(today, time_str),
-                    parse_mode=enums.ParseMode.HTML
-                )
-                # pending=False pannidrom; date mattum irukkattum (innaikku thirumba restart aagama irukka)
-                _write_flag({"date": flag.get("date"), "pending": False, "chat_id": None, "msg_id": None})
-            else:
-                await self.send_message(
-                    chat_id=LOG_CHANNEL,
-                    text="<b>✅ Bot is Online!</b>",
-                    parse_mode=enums.ParseMode.HTML
-                )
-        except Exception as e:
-            logging.error(f"LOG_CHANNEL Error: {e}")
+            await self.send_message(
+                LOG_CHANNEL, "<b>✅ Bot is Online!</b>", parse_mode=enums.ParseMode.HTML
+            )
+        except Exception as exc:
+            logging.warning("Online notice failed (%s)", type(exc).__name__)
+        return self
 
     async def stop(self, *args, **kwargs):
+        self.ready.clear()
+        for task in self.background:
+            task.cancel()
+        await asyncio.gather(*self.background, return_exceptions=True)
         try:
-            if hasattr(self, "web_app") and self.web_app:
+            if self.web_app:
                 await self.web_app.cleanup()
-        except Exception:
-            pass
-        await super().stop(*args, **kwargs)
-        logging.info("Bot stopped. Bye.")
+            if self.is_initialized:
+                await asyncio.wait_for(super().stop(*args, **kwargs), timeout=15)
+            elif self.is_connected:
+                await self.disconnect()
+        finally:
+            await mongo_client.close()
+            logging.info("Bot stopped.")
 
-    async def iter_messages(self, chat_id: Union[int, str], limit: int, offset: int = 0) -> AsyncGenerator["types.Message", None]:
+    async def iter_messages(
+        self, chat_id: Union[int, str], limit: int, offset: int = 0
+    ) -> AsyncGenerator["types.Message", None]:
         current = offset
         while True:
             new_diff = min(200, limit - current)
@@ -350,8 +318,24 @@ class Bot(Client):
             messages = await self.get_messages(chat_id, list(range(current, current + new_diff)))
             for message in messages:
                 yield message
-                current += 1
+            current += new_diff
+
+
+async def main():
+    app = Bot()
+    try:
+        await app.start()
+        await idle()
+    finally:
+        await app.stop()
+
 
 if __name__ == "__main__":
-    app = Bot()
-    app.run()
+    try:
+        loop.run_until_complete(main())
+    finally:
+        pending = asyncio.all_tasks(loop)
+        for task in pending:
+            task.cancel()
+        loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+        loop.close()
