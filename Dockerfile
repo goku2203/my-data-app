@@ -24,7 +24,7 @@ RUN --mount=type=bind,target=/src set -eu; \
         done; \
         for name in admin_commands autopost banned broadcast commands db_cleaner \
             db_listener deletefiles fsub_manager group_manager index index_channels \
-            join_request menu movies_series new_alert pm_filter premium setphoto \
+            join_request menu movies_series new_alert pm_filter premium \
             settings_cb status system_cmds welcome; do \
             cp "/src/$name.py" plugins/; \
         done; \
