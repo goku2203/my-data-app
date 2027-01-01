@@ -40,7 +40,7 @@ import verification
 from database import ia_filterdb as media
 from database.channel_db import add_index_channel, is_index_channel, del_index_channel
 from database.connection import database, client
-from plugins import autopost, pm_filter, commands, db_listener
+from plugins import autopost, pm_filter, commands, db_listener, fsub_manager, setphoto
 from telegram_media import edit_menu
 from pyrogram.errors import (
     MessageIdInvalid,
@@ -60,11 +60,12 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         app = AsyncMock()
         app.send_photo.side_effect = WebpageCurlFailed()
         app.send_message.return_value = NS(id=123)
-        key = ("One & Two", "2026")
+        key = ("One & Two", "2026", "tamil")
         file = dict(name=key[0], year=key[1], size="550MB", raw_size=1, audio="Tamil", print_q="HD")
         autopost.BATCH_DATA[key] = [dict(file, link=f"https://example.org/{i}") for i in [1, 2, 2]]
         with (
             patch.object(autopost, "BATCH_DELAY", 0),
+            patch.object(autopost, "post_channels", AsyncMock(return_value={"tamil": -1001})),
             patch.object(autopost.db, "get_autopost", AsyncMock(return_value=True)),
             patch.object(
                 autopost, "get_tmdb_image", AsyncMock(return_value="https://example.org/p.jpg")
@@ -75,8 +76,92 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             app.send_photo.await_args.kwargs["caption"], app.send_message.await_args.kwargs["text"]
         )
-        self.assertEqual(autopost.POST_CAPTIONS[123].count("https://example.org/"), 2)
+        self.assertEqual(autopost.POST_CAPTIONS[(-1001, 123)].count("https://example.org/"), 2)
         self.assertEqual(autopost.LAST_POST["id"], 123)
+
+    def test_audio_routes(self):
+        for caption, filename, route in [
+            ("Tamil + Hindi + Telugu", "", "tamil"),
+            ("Tamil", None, "tamil"), ("Hindi", "", "tamil"),
+            ("Tamil + Malayalam", "", "tamil"),
+            ("Tamil + Telugu + Hindi + English", "", "hollywood"),
+            ("Film (2025)", "film_TAM_TEL_HIN_ENG_1080p.mkv", "hollywood"),
+            ("English", "", "hollywood"),
+            ("[Tam + Eng] Film (2025)", "", "hollywood"),
+            ("Hindi + English (Subs)", "", "tamil"),
+            ("Audio: Tamil | English Subtitles", "", "tamil"),
+            ("Audio: Tamil + Hindi\nSubtitles: English", "ENG.mkv", "tamil"),
+            ("English Vinglish (2012) Hindi", "", "tamil"),
+            ("தமிழ் + மலையாளம்", "", "tamil"),
+            ("Movie 720p English Subs", None, None),
+            ("Multi Audio", None, None),
+        ]:
+            with self.subTest(caption=caption):
+                self.assertEqual(autopost.audio_route(autopost.get_audio(caption, filename)), route)
+
+    async def test_separate_posts_for_same_title(self):
+        app = AsyncMock()
+        app.send_message.return_value = NS(id=9)
+        routes = {"tamil": -1001, "hollywood": -1002}
+        with (
+            patch.object(autopost, "post_channels", AsyncMock(return_value=routes)),
+            patch.object(setphoto, "post_channels", AsyncMock(return_value=routes)),
+            patch.object(autopost.db, "get_autopost", AsyncMock(return_value=True)),
+            patch.object(autopost, "BATCH_DELAY", 0),
+            patch.object(autopost, "unpack_new_file_id", side_effect=lambda value: (value, "")),
+            patch.object(autopost.temp, "U_NAME", "testbot", create=True),
+        ):
+            msg = NS(chat=NS(id=-1003), caption="Film (2025)")
+            for language in ("Tamil", "Tamil+English", "Unknown"):
+                await autopost.queue_post(app, msg, NS(file_id=language, file_size=100, file_name=language))
+            self.assertEqual(len(autopost.BATCH_TASKS), 2)
+            await asyncio.gather(*autopost.BATCH_TASKS.values())
+            self.assertEqual(app.send_message.await_count, 2)
+            posts = {call.kwargs["chat_id"]: call.kwargs["text"] for call in app.send_message.await_args_list}
+            self.assertIn("file_Tamil'", posts[-1001])
+            self.assertNotIn("file_Tamil+English", posts[-1001])
+            self.assertIn("file_Tamil+English", posts[-1002])
+            self.assertNotIn("file_Tamil'", posts[-1002])
+            for channel in routes.values():
+                self.assertEqual(autopost.POST_CAPTIONS[channel, 9], posts[channel])
+            self.assertEqual(await setphoto._post_target(app, "https://t.me/c/2/9"), (-1002, 9))
+            self.assertIsNone(await setphoto._post_target(app, "https://t.me/c/3/9"))
+            self.assertIsNone(await setphoto._post_target(app, "9"))
+            routes["hollywood"] = None
+            await autopost.queue_post(app, msg, NS(file_id="x", file_size=100, file_name="English"))
+            await asyncio.gather(*autopost.BATCH_TASKS.values())
+            self.assertEqual(app.send_message.await_count, 2)
+
+    async def test_fsub_buttons_and_retry(self):
+        links = {i: f"https://t.me/+invite{i}" for i in range(1, 7)}
+        text, markup = fsub_manager._build("Tyson", set(links), links)
+        self.assertIn("Hey Tyson", text)
+        self.assertEqual([len(row) for row in markup.inline_keyboard], [2, 2, 2, 1])
+        self.assertEqual(markup.inline_keyboard[-1][0].callback_data, "fsub_retry")
+        app = AsyncMock()
+        prompt = NS(chat=NS(id=3), id=9, edit_text=AsyncMock(), delete=AsyncMock())
+        query = NS(message=prompt, from_user=NS(id=3), answer=AsyncMock())
+        resume = AsyncMock()
+        pend = fsub_manager._Pending(app, prompt, "Tyson", resume, list(links), False)
+        with (
+            patch.dict(fsub_manager.PENDING, {(3, 3): pend}),
+            patch.object(fsub_manager, "create_invite_links", AsyncMock(return_value=links)),
+            patch.object(fsub_manager, "get_missing_channels", AsyncMock(side_effect=[[2, 3, 5], []])) as check,
+            patch.object(fsub_manager, "_delete_later", AsyncMock()),
+        ):
+            query.from_user.id = 99
+            await fsub_manager.retry_fsub(app, query)
+            check.assert_not_awaited()
+            query.from_user.id = 3
+            await fsub_manager.retry_fsub(app, query)
+            rows = prompt.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
+            self.assertEqual([len(row) for row in rows], [2, 1, 1])
+            self.assertEqual(rows[0][0].text, "Join Channel 2")
+            await fsub_manager.retry_fsub(app, query)
+            await asyncio.sleep(0)
+            await fsub_manager.retry_fsub(app, query)
+            resume.assert_awaited_once()
+            self.assertNotIn((3, 3), fsub_manager.PENDING)
 
     async def test_photo_success_no_duplicate(self):
         app = AsyncMock()
@@ -253,6 +338,28 @@ class MongoTests(unittest.IsolatedAsyncioTestCase):
     async def test_integration(self):
         try:
             await bot.load_settings()
+            admin = NS(command=["settamil", "-100111"], reply=AsyncMock())
+            app = NS(me=NS(id=88), get_chat=AsyncMock(), get_chat_member=AsyncMock())
+            app.get_chat.side_effect = lambda peer: NS(type=autopost.ChatType.CHANNEL, id=peer)
+            permission = NS(can_post_messages=True)
+            app.get_chat_member.return_value = NS(status=autopost.ChatMemberStatus.ADMINISTRATOR,
+                                                  privileges=permission)
+            self.assertIsNone((await autopost.post_channels(app))["hollywood"])
+            await autopost.configure_channels(app, admin)
+            admin.command = ["sethollywood", "-100222"]
+            await autopost.configure_channels(app, admin)
+            admin.command = ["settamil", "-100333"]
+            await autopost.configure_channels(app, admin)
+            admin.command = ["sethollywood", "-100333"]
+            await autopost.configure_channels(app, admin)
+            permission.can_post_messages = False
+            admin.command = ["settamil", "-100444"]
+            await autopost.configure_channels(app, admin)
+            self.assertEqual(await autopost.post_channels(NS(me=app.me)), {"tamil": -100333, "hollywood": -100222})
+            admin.command = ["settamil", "off"]
+            await autopost.configure_channels(app, admin)
+            self.assertEqual(await autopost.post_channels(app), {"tamil": None, "hollywood": -100222})
+
             await add_index_channel(-10023)
             self.assertTrue(await is_index_channel(-10023))
             await del_index_channel(-10023)
